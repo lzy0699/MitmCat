@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -240,6 +241,11 @@ func (l *chanListener) Close() error {
 
 func (l *chanListener) Addr() net.Addr { return l.addr }
 
+type rejectState struct {
+	count     int
+	windowEnd time.Time
+}
+
 type proxy struct {
 	attacker tls.Certificate
 	chains   *chainCache
@@ -250,6 +256,46 @@ type proxy struct {
 	bypassMu   sync.Mutex
 	bypass     map[string]time.Time
 	mitmWorked map[string]bool
+	tlsRejects map[string]rejectState
+}
+
+var (
+	controlTokenMu sync.RWMutex
+	controlToken   string
+)
+
+func setControlToken(token string) {
+	controlTokenMu.Lock()
+	controlToken = strings.TrimSpace(token)
+	controlTokenMu.Unlock()
+}
+
+func getControlToken() string {
+	controlTokenMu.RLock()
+	tok := controlToken
+	controlTokenMu.RUnlock()
+	return tok
+}
+
+func isLoopbackHost(rawHost string) bool {
+	h := normalizeHost(hostOnly(rawHost))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func isHardTLSRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unknown certificate") ||
+		strings.Contains(msg, "bad certificate") ||
+		strings.Contains(msg, "certificate") ||
+		strings.Contains(msg, "unexpected early data") ||
+		strings.Contains(msg, "handshake failure") ||
+		strings.Contains(msg, "protocol version")
 }
 
 type logWriter struct{}
@@ -278,7 +324,7 @@ func (c *mitmTrackConn) Read(p []byte) (int, error) {
 		if n > 0 {
 			c.proxy.markMITMWorked(c.host, c.port)
 		} else if err != nil && errors.Is(err, syscall.ECONNRESET) && time.Since(c.handshakeAt) < 2*time.Second {
-			if c.proxy.markBypassIfNeverWorked(c.host, c.port) {
+			if c.proxy.recordTLSRejection(c.host, c.port, true) {
 				logf("%s rejected MITM after TLS handshake (connection reset); auto-bypassing host", c.host)
 				captures.add(Capture{
 					Time:        time.Now().UTC().Format(time.RFC3339Nano),
@@ -320,22 +366,37 @@ func (p *proxy) markMITMWorked(host, port string) {
 	key := p.hostKey(host, port)
 	p.bypassMu.Lock()
 	p.mitmWorked[key] = true
-	delete(p.bypass, key)
 	p.bypassMu.Unlock()
 }
 
-func (p *proxy) markBypassIfNeverWorked(host, port string) bool {
+func (p *proxy) recordTLSRejection(host, port string, hardReject bool) bool {
 	key := p.hostKey(host, port)
+	now := time.Now()
 	p.bypassMu.Lock()
 	defer p.bypassMu.Unlock()
-	if p.mitmWorked[key] {
+
+	if exp, already := p.bypass[key]; already && now.Before(exp) {
 		return false
 	}
-	if _, already := p.bypass[key]; already {
+	if !p.mitmWorked[key] {
+		p.bypass[key] = now.Add(10 * time.Minute)
+		return true
+	}
+	if !hardReject {
 		return false
 	}
-	p.bypass[key] = time.Now().Add(10 * time.Minute)
-	return true
+	st := p.tlsRejects[key]
+	if now.After(st.windowEnd) {
+		st = rejectState{count: 0, windowEnd: now.Add(15 * time.Second)}
+	}
+	st.count++
+	p.tlsRejects[key] = st
+	if st.count >= 3 {
+		p.bypass[key] = now.Add(10 * time.Minute)
+		delete(p.tlsRejects, key)
+		return true
+	}
+	return false
 }
 
 func newProxy() (*proxy, error) {
@@ -365,6 +426,7 @@ func newProxy() (*proxy, error) {
 		client:     &http.Client{Transport: tr},
 		bypass:     make(map[string]time.Time),
 		mitmWorked: make(map[string]bool),
+		tlsRejects: make(map[string]rejectState),
 	}
 	p.chanL = newChanListener(nil)
 	p.httpSrv = &http.Server{
@@ -634,19 +696,24 @@ func (p *proxy) mitmConn(raw net.Conn, connectHost, connectPort string) {
 	tlsConn := tls.Server(raw, cfg)
 	_ = raw.SetDeadline(time.Now().Add(20 * time.Second))
 	if err := tlsConn.Handshake(); err != nil {
-		logf("TLS handshake failed (%s): %v", connectHost, err)
-		p.markBypassIfNeverWorked(connectHost, connectPort)
-		captures.add(Capture{
-			Time:        time.Now().UTC().Format(time.RFC3339Nano),
-			Method:      "TLS",
-			Scheme:      "https",
-			Host:        connectHost,
-			Path:        "(handshake)",
-			Status:      0,
-			ReqHeaders:  map[string][]string{},
-			RespHeaders: map[string][]string{},
-			Error:       err.Error(),
-		})
+		hard := isHardTLSRejection(err)
+		newlyBypassed := p.recordTLSRejection(connectHost, connectPort, hard)
+		if newlyBypassed {
+			logf("TLS handshake failed (%s): %v; auto-bypassing host", connectHost, err)
+			captures.add(Capture{
+				Time:        time.Now().UTC().Format(time.RFC3339Nano),
+				Method:      "TLS",
+				Scheme:      "https",
+				Host:        connectHost,
+				Path:        "(auto-passthrough)",
+				Status:      0,
+				ReqHeaders:  map[string][]string{},
+				RespHeaders: map[string][]string{},
+				Error:       err.Error() + " (switched host to passthrough)",
+			})
+		} else {
+			logf("TLS handshake failed (%s): %v", connectHost, err)
+		}
 		_ = raw.Close()
 		return
 	}
@@ -756,7 +823,43 @@ func copyWithFlush(w http.ResponseWriter, preview io.Writer, src io.Reader) (int
 	}
 }
 
+func (p *proxy) handleControlRequest(w http.ResponseWriter, r *http.Request) {
+	tok := getControlToken()
+	provided := r.Header.Get("X-MitmCat-Token")
+	if len(tok) < 16 || subtle.ConstantTimeCompare([]byte(provided), []byte(tok)) != 1 {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	switch r.URL.Path {
+	case "/__mitmcat__/captures":
+		afterID, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = io.WriteString(w, capturesSinceJSON(afterID))
+	case "/__mitmcat__/captures/clear":
+		captures.clear()
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok")
+	case "/__mitmcat__/log":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, readLogTail(64*1024))
+	case "/__mitmcat__/log/clear":
+		clearLog()
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok")
+	case "/__mitmcat__/ping":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok")
+	default:
+		http.NotFound(w, r)
+	}
+}
+
 func (p *proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Scheme == "" && isLoopbackHost(r.Host) && strings.HasPrefix(r.URL.Path, "/__mitmcat__/") {
+		p.handleControlRequest(w, r)
+		return
+	}
 	start := time.Now()
 	host := normalizeHost(hostOnly(r.Host))
 	if host == "" {

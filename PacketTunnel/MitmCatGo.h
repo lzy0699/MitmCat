@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 
+void mitmcat_set_control_token(const char *token);
 int mitmcat_start(int port, const char *log_path);
 void mitmcat_stop(void);
 char *mitmcat_captures_json(void);

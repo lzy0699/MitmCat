@@ -23,7 +23,7 @@ final class ProxyLogViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Proxy Logs"
+        title = "Logs"
         view.backgroundColor = .systemGroupedBackground
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(
@@ -86,39 +86,32 @@ final class ProxyLogViewController: UIViewController {
             }
             .store(in: &cancellables)
 
-        refreshUI()
+        refreshUI(scrollToBottom: false)
         Task { @MainActor in
             await store.fetchProxyLog()
+            self.refreshUI(scrollToBottom: true)
         }
     }
 
-    private func refreshUI() {
-        let connected = store.isEffectivelyConnected
-        let trimmed = store.proxyLog.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func refreshUI(scrollToBottom: Bool = false) {
+        let combined = store.combinedLogText
+        let trimmed = combined.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if connected {
-            var items: [UIBarButtonItem] = []
-            if !trimmed.isEmpty {
-                let clearItem = UIBarButtonItem(title: "Clear", style: .plain, target: self, action: #selector(clearLogs))
-                clearItem.tintColor = .systemRed
-                let copyItem = UIBarButtonItem(title: "Copy", style: .plain, target: self, action: #selector(copyLogs))
-                items.append(clearItem)
-                items.append(copyItem)
-            }
+        var items: [UIBarButtonItem] = []
+        if !trimmed.isEmpty {
+            let clearItem = UIBarButtonItem(title: "Clear", style: .plain, target: self, action: #selector(clearLogs))
+            clearItem.tintColor = .systemRed
+            let copyItem = UIBarButtonItem(title: "Copy", style: .plain, target: self, action: #selector(copyLogs))
+            items.append(clearItem)
+            items.append(copyItem)
+        }
+        if store.isEffectivelyConnected {
             let refreshItem = UIBarButtonItem(title: "Refresh", style: .plain, target: self, action: #selector(refreshLogs))
             items.append(refreshItem)
-            navigationItem.rightBarButtonItems = items
-        } else {
-            navigationItem.rightBarButtonItems = nil
         }
+        navigationItem.rightBarButtonItems = items
 
-        if !connected {
-            spinner.stopAnimating()
-            textView.isHidden = true
-            emptyStack.isHidden = false
-            emptyTitleLabel.text = "Proxy Not Running"
-            emptyMessageLabel.text = "Start the VPN tunnel to view logs from the Packet Tunnel extension."
-        } else if store.isLoadingLog && trimmed.isEmpty {
+        if store.isLoadingLog && trimmed.isEmpty {
             spinner.startAnimating()
             textView.isHidden = true
             emptyStack.isHidden = true
@@ -126,13 +119,22 @@ final class ProxyLogViewController: UIViewController {
             spinner.stopAnimating()
             textView.isHidden = true
             emptyStack.isHidden = false
-            emptyTitleLabel.text = "No Proxy Logs"
-            emptyMessageLabel.text = "Log entries from the embedded Go proxy will appear here."
+            emptyTitleLabel.text = "No Logs Yet"
+            emptyMessageLabel.text = "Tunnel diagnostics and proxy logs will appear here."
         } else {
             spinner.stopAnimating()
             textView.isHidden = false
             emptyStack.isHidden = true
-            textView.text = store.proxyLog
+            if textView.text != combined {
+                textView.text = combined
+            }
+            if scrollToBottom {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.textView.text.isEmpty else { return }
+                    let end = NSRange(location: max(0, self.textView.text.utf16.count - 1), length: 1)
+                    self.textView.scrollRangeToVisible(end)
+                }
+            }
         }
     }
 
@@ -143,11 +145,12 @@ final class ProxyLogViewController: UIViewController {
     @objc private func refreshLogs() {
         Task { @MainActor in
             await store.fetchProxyLog()
+            self.refreshUI(scrollToBottom: true)
         }
     }
 
     @objc private func copyLogs() {
-        toast.copy(store.proxyLog, label: "Copied Logs")
+        toast.copy(store.combinedLogText, label: "Copied Logs")
     }
 
     @objc private func clearLogs() {

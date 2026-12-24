@@ -24,6 +24,15 @@ func configureExtensionMemory() {
 	})
 }
 
+//export mitmcat_set_control_token
+func mitmcat_set_control_token(token *C.char) {
+	if token == nil {
+		setControlToken("")
+		return
+	}
+	setControlToken(C.GoString(token))
+}
+
 //export mitmcat_start
 func mitmcat_start(port C.int, logPath *C.char) C.int {
 	cAPIMu.Lock()

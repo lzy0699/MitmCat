@@ -38,6 +38,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         proxy.matchDomains = [""]
         settings.proxySettings = proxy
 
+        let token = (options?["mitmcat_token"] as? String)
+            ?? ((protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerConfiguration?["controlToken"] as? String)
+            ?? ""
+        token.withCString { cToken in
+            mitmcat_set_control_token(cToken)
+        }
+
         let logPath = (NSTemporaryDirectory() as NSString)
             .appendingPathComponent("mitmcat-go.log")
         let result = logPath.withCString { path in

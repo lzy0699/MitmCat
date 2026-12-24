@@ -299,11 +299,32 @@ final class CaptureStore: ObservableObject {
 
     // MARK: - Proxy Logs
 
-    func fetchProxyLog() async {
-        guard tunnel.status == .connected else {
-            proxyLog = ""
-            return
+    var combinedLogText: String {
+        var sections: [String] = []
+        let appBundleID = Bundle.main.bundleIdentifier ?? "unknown"
+        let header = [
+            "App: \(appBundleID)",
+            "Extension: \(TunnelManager.providerBundleIdentifier)",
+            "Status: \(tunnel.statusText)",
+            "Channel: \(tunnel.activeTransportDescription)",
+        ].joined(separator: "\n")
+        sections.append("=== Diagnostics ===\n\(header)")
+
+        if !tunnel.diagnosticLogs.isEmpty {
+            sections.append("=== Tunnel Events ===\n\(tunnel.diagnosticLogs.joined(separator: "\n"))")
         }
+
+        let trimmedProxy = proxyLog.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedProxy.isEmpty {
+            sections.append("=== Proxy Logs ===\n\(trimmedProxy)")
+        } else if tunnel.status == .connected {
+            sections.append("=== Proxy Logs ===\n(No proxy log entries yet)")
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
+    func fetchProxyLog() async {
+        guard tunnel.status == .connected else { return }
         isLoadingLog = true
         defer { isLoadingLog = false }
         if let data = await tunnel.sendMessage("__log__") {
@@ -313,8 +334,10 @@ final class CaptureStore: ObservableObject {
 
     func clearProxyLog() async {
         Haptics.impact(.light)
-        guard tunnel.status == .connected else { return }
-        _ = await tunnel.sendMessage("__clear_log__")
+        tunnel.clearDiagnostics()
+        if tunnel.status == .connected {
+            _ = await tunnel.sendMessage("__clear_log__")
+        }
         proxyLog = ""
     }
 

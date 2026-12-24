@@ -35,6 +35,13 @@ MitmCat requires **iOS 16.0+** to run. For certificate-free HTTPS interception v
 
 The vulnerable path appears to date to iOS 12 / macOS 10.14 Mojave (2018), when BoringSSL/Network.framework became the default TLS stack. Apple does not state a minimum affected version; this exposure date is an estimate from public analysis.
 
+## Installation
+
+- **TrollStore (`MitmCat-trollstore.tipa`)**: Install directly with TrollStore. No signing certificate is required.
+- **Sideload (`MitmCat-sideload.ipa` / `MitmCat-unsigned.ipa`)**:
+  - **Your signing certificate and provisioning profile must include the Network Extension (NE) entitlement** (`com.apple.developer.networking.networkextension` containing `packet-tunnel-provider`) for **both** `MitmCat.app` and `PlugIns/PacketTunnel.appex`.
+  - Free Apple ID certificates do **not** grant Network Extension entitlements and will fail with `permission denied` when creating or starting the VPN tunnel.
+
 ## Scope / limitations
 
 - Intercepts HTTP/HTTPS traffic that respects the system proxy and uses Apple's
@@ -66,8 +73,10 @@ open MitmCat.xcodeproj
 ```
 
 Set your development team and a unique bundle identifier for both `MitmCat`
-and `PacketTunnel`. The extension bundle ID must be `<app-bundle-id>.tunnel`;
-if you change it, update `TunnelManager.providerBundleIdentifier` as well.
+and `PacketTunnel`, and ensure **Network Extensions (`packet-tunnel-provider`)**
+is enabled on both targets. The extension bundle ID should be
+`<app-bundle-id>.tunnel` (`TunnelManager` detects the embedded `.appex` bundle
+ID automatically).
 
 To build arm64 TrollStore (`.tipa`), Sideload (`.ipa`), and raw unsigned (`.ipa`)
 packages locally:

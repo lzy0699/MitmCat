@@ -137,3 +137,67 @@ func TestProxyHTTPMethodsAndIncrementalCaptures(t *testing.T) {
 		t.Fatalf("expected empty incremental array, got %s", capturesSinceJSON(all[0].ID))
 	}
 }
+
+func TestControlEndpointAuthAndMixedTLSBypass(t *testing.T) {
+	captures.clear()
+	setControlToken("0123456789abcdef0123456789abcdef")
+	defer setControlToken("")
+
+	const testPort = 18454
+	if err := startMitm(testPort); err != nil {
+		t.Fatalf("startMitm: %v", err)
+	}
+	defer stopMitm()
+
+	directClient := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+	}
+
+	// Missing token must be rejected with 403 and not captured.
+	resp, err := directClient.Get("http://127.0.0.1:18454/__mitmcat__/captures?after=0")
+	if err != nil {
+		t.Fatalf("unauthorized control req: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without token, got %d", resp.StatusCode)
+	}
+
+	// Valid token returns JSON captures and ping ok.
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:18454/__mitmcat__/ping", nil)
+	req.Header.Set("X-MitmCat-Token", "0123456789abcdef0123456789abcdef")
+	resp, err = directClient.Do(req)
+	if err != nil {
+		t.Fatalf("authorized ping: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("expected 200 ok, got %d %q", resp.StatusCode, string(body))
+	}
+
+	// Verify mixed-TLS host auto-bypasses after 3 hard rejections even if it worked once.
+	p, err := newProxy()
+	if err != nil {
+		t.Fatalf("newProxy: %v", err)
+	}
+	p.markMITMWorked("edith.xiaohongshu.com", "443")
+	if p.recordTLSRejection("edith.xiaohongshu.com", "443", true) {
+		t.Fatal("should not bypass on 1st rejection after working")
+	}
+	if p.recordTLSRejection("edith.xiaohongshu.com", "443", true) {
+		t.Fatal("should not bypass on 2nd rejection after working")
+	}
+	if !p.recordTLSRejection("edith.xiaohongshu.com", "443", true) {
+		t.Fatal("should auto-bypass on 3rd hard rejection even after working")
+	}
+	if !p.shouldBypass("edith.xiaohongshu.com", "443") {
+		t.Fatal("expected host to be bypassed")
+	}
+	// Concurrent in-flight success must not clear an active bypass.
+	p.markMITMWorked("edith.xiaohongshu.com", "443")
+	if !p.shouldBypass("edith.xiaohongshu.com", "443") {
+		t.Fatal("markMITMWorked must not clear active bypass")
+	}
+}

@@ -28,6 +28,15 @@ final class MainViewController: UIViewController {
         navigationController?.navigationBar.prefersLargeTitles = true
         navigationItem.largeTitleDisplayMode = .always
 
+        let logsItem = UIBarButtonItem(
+            image: UIImage(systemName: "doc.text"),
+            style: .plain,
+            target: self,
+            action: #selector(openLogs)
+        )
+        logsItem.accessibilityLabel = "Logs"
+        navigationItem.leftBarButtonItem = logsItem
+
         let historyItem = UIBarButtonItem(
             image: UIImage(systemName: "clock.arrow.circlepath"),
             style: .plain,
@@ -98,6 +107,12 @@ final class MainViewController: UIViewController {
             self.reloadScheduled = false
             self.tableView.reloadData()
         }
+    }
+
+    @objc private func openLogs() {
+        let logsVC = ProxyLogViewController(store: store)
+        let nav = UINavigationController(rootViewController: logsVC)
+        present(nav, animated: true)
     }
 
     @objc private func openHistory() {
