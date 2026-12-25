@@ -154,7 +154,7 @@ final class EmptyStateCell: UITableViewCell {
         messageLabel.numberOfLines = 0
 
         var buttonConfig = UIButton.Configuration.tinted()
-        buttonConfig.title = "Reset Filters"
+        buttonConfig.title = L10n.t(.resetFilters)
         buttonConfig.cornerStyle = .medium
         buttonConfig.buttonSize = .small
         resetButton.configuration = buttonConfig
@@ -183,6 +183,9 @@ final class EmptyStateCell: UITableViewCell {
     }
 
     func configure(title: String, message: String, showReset: Bool) {
+        var config = resetButton.configuration
+        config?.title = L10n.t(.resetFilters)
+        resetButton.configuration = config
         titleLabel.text = title
         messageLabel.text = message
         resetButton.isHidden = !showReset

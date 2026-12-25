@@ -1,19 +1,15 @@
 import UIKit
 
-final class FilterChipsCell: UITableViewCell {
-    static let reuseIdentifier = "FilterChipsCell"
-
+final class FilterChipsView: UIView {
     var onSelect: ((CaptureFilter) -> Void)?
 
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
     private var buttons: [CaptureFilter: UIButton] = [:]
 
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        selectionStyle = .none
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         backgroundColor = .clear
-        contentView.backgroundColor = .clear
 
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
@@ -25,13 +21,13 @@ final class FilterChipsCell: UITableViewCell {
         stackView.translatesAutoresizingMaskIntoConstraints = false
 
         scrollView.addSubview(stackView)
-        contentView.addSubview(scrollView)
+        addSubview(scrollView)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
-            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
-            scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.heightAnchor.constraint(equalToConstant: 34),
 
             stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
@@ -66,7 +62,7 @@ final class FilterChipsCell: UITableViewCell {
             let count = counts[filter] ?? 0
 
             let title = NSMutableAttributedString(
-                string: filter.rawValue,
+                string: filter.displayTitle,
                 attributes: [
                     .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
                     .foregroundColor: isSelected ? UIColor.white : UIColor.label,
@@ -88,5 +84,40 @@ final class FilterChipsCell: UITableViewCell {
             button.configuration = config
             button.backgroundColor = isSelected ? tintColor : .secondarySystemGroupedBackground
         }
+    }
+}
+
+
+final class FilterChipsCell: UITableViewCell {
+    static let reuseIdentifier = "FilterChipsCell"
+
+    var onSelect: ((CaptureFilter) -> Void)? {
+        get { chipsView.onSelect }
+        set { chipsView.onSelect = newValue }
+    }
+
+    private let chipsView = FilterChipsView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+        chipsView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(chipsView)
+        NSLayoutConstraint.activate([
+            chipsView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            chipsView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            chipsView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            chipsView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(selected: CaptureFilter, counts: [CaptureFilter: Int]) {
+        chipsView.configure(selected: selected, counts: counts)
     }
 }

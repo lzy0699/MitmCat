@@ -4,64 +4,93 @@ import UIKit
 
 @MainActor
 final class MainViewController: UIViewController {
-    private enum Section: Int, CaseIterable {
-        case capture
-        case filters
-        case traffic
-    }
-
     private let store = CaptureStore()
+
+    // Fixed header (title, Capture card, filter chips, TRAFFIC row) lives
+    // outside the table so only the capture list scrolls underneath it.
+    private let headerStack = UIStackView()
+    private let titleLabel = UILabel()
+    private let captureCard = UIView()
+    private let captureTitleLabel = UILabel()
+    private let captureSubtitleLabel = UILabel()
+    private let captureSpinner = UIActivityIndicatorView(style: .medium)
+    private let captureSwitch = UISwitch()
+    private let errorCard = UIView()
+    private let errorLabel = UILabel()
+    private let errorDismissButton = UIButton(type: .system)
+    private let hintLabel = UILabel()
+    private let chipsView = FilterChipsView()
+    private let trafficRow = UIStackView()
+    private let trafficLabel = UILabel()
+    private let trafficCountLabel = UILabel()
+
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let searchController = UISearchController(searchResultsController: nil)
     private let refreshControl = UIRefreshControl()
     private lazy var toast = ToastPresenter(hostView: view)
 
+    private var settingsItem: UIBarButtonItem?
+    private var logsItem: UIBarButtonItem?
+    private var historyItem: UIBarButtonItem?
+    private var headerLeading: NSLayoutConstraint?
+    private var headerTrailing: NSLayoutConstraint?
+
     private var cancellables: Set<AnyCancellable> = []
     private var foregroundObserver: NSObjectProtocol?
+    private var languageObserver: NSObjectProtocol?
     private var reloadScheduled = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "MitmCat"
         view.backgroundColor = .systemGroupedBackground
 
-        navigationController?.navigationBar.prefersLargeTitles = true
-        navigationItem.largeTitleDisplayMode = .always
+        // The big title is part of the fixed header, so the navigation bar
+        // itself stays compact and never collapses while the list scrolls.
+        navigationController?.navigationBar.prefersLargeTitles = false
+        navigationItem.largeTitleDisplayMode = .never
+        title = nil
 
-        let logsItem = UIBarButtonItem(
+        let settings = UIBarButtonItem(
+            image: UIImage(systemName: "gearshape"),
+            style: .plain,
+            target: self,
+            action: #selector(openSettings)
+        )
+        settingsItem = settings
+        let logs = UIBarButtonItem(
             image: UIImage(systemName: "doc.text"),
             style: .plain,
             target: self,
             action: #selector(openLogs)
         )
-        logsItem.accessibilityLabel = "Logs"
-        navigationItem.leftBarButtonItem = logsItem
+        logsItem = logs
+        // Gear sits to the left of the logs button.
+        navigationItem.leftBarButtonItems = [settings, logs]
 
-        let historyItem = UIBarButtonItem(
+        let history = UIBarButtonItem(
             image: UIImage(systemName: "clock.arrow.circlepath"),
             style: .plain,
             target: self,
             action: #selector(openHistory)
         )
-        historyItem.accessibilityLabel = "History and Favorites"
-        navigationItem.rightBarButtonItem = historyItem
+        historyItem = history
+        navigationItem.rightBarButtonItem = history
 
         searchController.searchResultsUpdater = self
         searchController.obscuresBackgroundDuringPresentation = false
-        searchController.searchBar.placeholder = "Filter by host, path, method, or status"
         navigationItem.searchController = searchController
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
+        navigationItem.backButtonTitle = "MitmCat"
+
+        setupHeader()
 
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.dataSource = self
         tableView.delegate = self
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 76
-        tableView.sectionHeaderTopPadding = 10
-        tableView.register(CaptureToggleCell.self, forCellReuseIdentifier: CaptureToggleCell.reuseIdentifier)
-        tableView.register(ErrorBannerCell.self, forCellReuseIdentifier: ErrorBannerCell.reuseIdentifier)
-        tableView.register(FilterChipsCell.self, forCellReuseIdentifier: FilterChipsCell.reuseIdentifier)
+        tableView.sectionHeaderTopPadding = 0
         tableView.register(CaptureTableViewCell.self, forCellReuseIdentifier: CaptureTableViewCell.reuseIdentifier)
         tableView.register(EmptyStateCell.self, forCellReuseIdentifier: EmptyStateCell.reuseIdentifier)
 
@@ -69,12 +98,25 @@ final class MainViewController: UIViewController {
         tableView.refreshControl = refreshControl
 
         view.addSubview(tableView)
+        let leading = headerStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20)
+        let trailing = headerStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20)
+        headerLeading = leading
+        headerTrailing = trailing
         NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
+            headerStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            leading,
+            trailing,
+
+            tableView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 2),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+        updateHeaderMargins()
+
+        chipsView.onSelect = { [weak self] filter in
+            self?.store.selectedFilter = filter
+        }
 
         store.objectWillChange
             .sink { [weak self] _ in
@@ -91,12 +133,203 @@ final class MainViewController: UIViewController {
                 await self?.store.refreshCaptures()
             }
         }
+        languageObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.applyLanguage()
+            }
+        }
+
+        applyLanguage()
+        updateHeader()
     }
 
     deinit {
         if let foregroundObserver {
             NotificationCenter.default.removeObserver(foregroundObserver)
         }
+        if let languageObserver {
+            NotificationCenter.default.removeObserver(languageObserver)
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateHeaderMargins()
+    }
+
+    /// Match the inset-grouped table margins (16pt compact, 20pt regular).
+    private func updateHeaderMargins() {
+        let margin: CGFloat = traitCollection.horizontalSizeClass == .regular ? 20 : 16
+        headerLeading?.constant = margin
+        headerTrailing?.constant = -margin
+    }
+
+    // MARK: - Fixed header
+
+    private func setupHeader() {
+        headerStack.axis = .vertical
+        headerStack.spacing = 12
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerStack)
+
+        titleLabel.text = "MitmCat"
+        titleLabel.font = .systemFont(ofSize: 34, weight: .bold)
+        titleLabel.textColor = .label
+        headerStack.addArrangedSubview(titleLabel)
+
+        // Capture toggle card
+        captureCard.backgroundColor = .secondarySystemGroupedBackground
+        captureCard.layer.cornerRadius = 12
+        captureCard.layer.cornerCurve = .continuous
+
+        captureTitleLabel.font = .preferredFont(forTextStyle: .body)
+        captureTitleLabel.textColor = .label
+        captureSpinner.hidesWhenStopped = true
+        captureSpinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        captureSubtitleLabel.font = .preferredFont(forTextStyle: .footnote)
+        captureSubtitleLabel.textColor = .secondaryLabel
+
+        let subtitleStack = UIStackView(arrangedSubviews: [captureSpinner, captureSubtitleLabel])
+        subtitleStack.axis = .horizontal
+        subtitleStack.alignment = .center
+        subtitleStack.spacing = 6
+
+        let textStack = UIStackView(arrangedSubviews: [captureTitleLabel, subtitleStack])
+        textStack.axis = .vertical
+        textStack.spacing = 2
+
+        captureSwitch.onTintColor = .systemGreen
+        captureSwitch.addTarget(self, action: #selector(captureSwitchChanged), for: .valueChanged)
+        captureSwitch.setContentHuggingPriority(.required, for: .horizontal)
+
+        let captureRow = UIStackView(arrangedSubviews: [textStack, captureSwitch])
+        captureRow.axis = .horizontal
+        captureRow.alignment = .center
+        captureRow.spacing = 12
+        captureRow.isLayoutMarginsRelativeArrangement = true
+        captureRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+        captureRow.translatesAutoresizingMaskIntoConstraints = false
+        captureCard.addSubview(captureRow)
+        NSLayoutConstraint.activate([
+            captureRow.topAnchor.constraint(equalTo: captureCard.topAnchor),
+            captureRow.bottomAnchor.constraint(equalTo: captureCard.bottomAnchor),
+            captureRow.leadingAnchor.constraint(equalTo: captureCard.leadingAnchor),
+            captureRow.trailingAnchor.constraint(equalTo: captureCard.trailingAnchor),
+        ])
+        headerStack.addArrangedSubview(captureCard)
+
+        // Error banner (hidden unless the tunnel reported an error)
+        errorCard.backgroundColor = .secondarySystemGroupedBackground
+        errorCard.layer.cornerRadius = 12
+        errorCard.layer.cornerCurve = .continuous
+        errorLabel.font = .preferredFont(forTextStyle: .footnote)
+        errorLabel.textColor = .systemRed
+        errorLabel.numberOfLines = 0
+        errorDismissButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        errorDismissButton.setTitleColor(.systemRed, for: .normal)
+        errorDismissButton.setContentHuggingPriority(.required, for: .horizontal)
+        errorDismissButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        errorDismissButton.addAction(UIAction { [weak self] _ in
+            self?.store.tunnel.clearError()
+        }, for: .touchUpInside)
+        let errorRow = UIStackView(arrangedSubviews: [errorLabel, errorDismissButton])
+        errorRow.axis = .horizontal
+        errorRow.alignment = .top
+        errorRow.spacing = 10
+        errorRow.isLayoutMarginsRelativeArrangement = true
+        errorRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+        errorRow.translatesAutoresizingMaskIntoConstraints = false
+        errorCard.addSubview(errorRow)
+        NSLayoutConstraint.activate([
+            errorRow.topAnchor.constraint(equalTo: errorCard.topAnchor),
+            errorRow.bottomAnchor.constraint(equalTo: errorCard.bottomAnchor),
+            errorRow.leadingAnchor.constraint(equalTo: errorCard.leadingAnchor),
+            errorRow.trailingAnchor.constraint(equalTo: errorCard.trailingAnchor),
+        ])
+        headerStack.addArrangedSubview(errorCard)
+
+        hintLabel.font = .preferredFont(forTextStyle: .footnote)
+        hintLabel.textColor = .secondaryLabel
+        hintLabel.numberOfLines = 0
+        headerStack.addArrangedSubview(hintLabel)
+
+        headerStack.addArrangedSubview(chipsView)
+        chipsView.heightAnchor.constraint(equalToConstant: 38).isActive = true
+
+        // TRAFFIC row
+        trafficLabel.font = .preferredFont(forTextStyle: .footnote)
+        trafficLabel.textColor = .secondaryLabel
+        trafficCountLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        trafficCountLabel.textColor = .secondaryLabel
+        trafficRow.axis = .horizontal
+        trafficRow.alignment = .center
+        trafficRow.spacing = 8
+        trafficRow.addArrangedSubview(trafficLabel)
+        trafficRow.addArrangedSubview(UIView())
+        trafficRow.addArrangedSubview(trafficCountLabel)
+        trafficRow.isLayoutMarginsRelativeArrangement = true
+        trafficRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
+        headerStack.addArrangedSubview(trafficRow)
+        headerStack.setCustomSpacing(4, after: chipsView)
+    }
+
+    private func updateHeader() {
+        let isActive = store.isEffectivelyConnected || store.tunnel.isConnectedOrConnecting
+        let isBusy = store.isStartingVPN || store.tunnel.isTransitioning
+        let isDisabled = store.tunnel.status == .disconnecting || store.isStartingVPN
+
+        captureSubtitleLabel.text = proxySubtitle
+        if captureSwitch.isOn != isActive {
+            captureSwitch.setOn(isActive, animated: true)
+        }
+        captureSwitch.isEnabled = !isDisabled
+        if isBusy {
+            captureSpinner.startAnimating()
+        } else {
+            captureSpinner.stopAnimating()
+        }
+
+        let error = store.tunnel.lastError ?? ""
+        errorCard.isHidden = error.isEmpty
+        errorLabel.text = error
+
+        hintLabel.isHidden = store.isEffectivelyConnected || !store.captures.isEmpty
+
+        chipsView.isHidden = store.captures.isEmpty
+        if !store.captures.isEmpty {
+            var counts: [CaptureFilter: Int] = [:]
+            for filter in CaptureFilter.allCases {
+                counts[filter] = store.count(for: filter)
+            }
+            chipsView.configure(selected: store.selectedFilter, counts: counts)
+        }
+
+        let showTraffic = !store.captures.isEmpty || store.isEffectivelyConnected
+        trafficRow.isHidden = !showTraffic
+        if store.isFiltered {
+            trafficCountLabel.text = L10n.f(.ofCount, store.filteredCaptures.count, store.captures.count)
+        } else if !store.captures.isEmpty {
+            trafficCountLabel.text = "\(store.captures.count) · \(Capture.formatBytes(store.totalBytes))"
+        } else {
+            trafficCountLabel.text = nil
+        }
+    }
+
+    private func applyLanguage() {
+        settingsItem?.accessibilityLabel = L10n.t(.settings)
+        logsItem?.accessibilityLabel = L10n.t(.logs)
+        historyItem?.accessibilityLabel = L10n.t(.historyAndFavorites)
+        searchController.searchBar.placeholder = L10n.t(.searchPlaceholder)
+        captureTitleLabel.text = L10n.t(.capture)
+        errorDismissButton.setTitle(L10n.t(.dismiss), for: .normal)
+        hintLabel.text = L10n.t(.interceptHint)
+        trafficLabel.text = L10n.t(.traffic)
+        updateHeader()
+        tableView.reloadData()
     }
 
     private func scheduleReload() {
@@ -105,8 +338,19 @@ final class MainViewController: UIViewController {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.reloadScheduled = false
+            self.updateHeader()
             self.tableView.reloadData()
         }
+    }
+
+    @objc private func captureSwitchChanged() {
+        store.setVPNEnabled(captureSwitch.isOn)
+    }
+
+    @objc private func openSettings() {
+        let settingsVC = SettingsViewController()
+        let nav = UINavigationController(rootViewController: settingsVC)
+        present(nav, animated: true)
     }
 
     @objc private func openLogs() {
@@ -133,11 +377,11 @@ final class MainViewController: UIViewController {
         }
         switch store.tunnel.status {
         case .connecting, .reasserting:
-            return "Connecting…"
+            return L10n.t(.connecting)
         case .disconnecting:
-            return "Disconnecting…"
+            return L10n.t(.disconnecting)
         default:
-            return "Stopped"
+            return L10n.t(.stopped)
         }
     }
 
@@ -161,170 +405,57 @@ extension MainViewController: UISearchResultsUpdating {
 }
 
 extension MainViewController: UITableViewDataSource, UITableViewDelegate {
-    func numberOfSections(in tableView: UITableView) -> Int {
-        Section.allCases.count
-    }
-
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        guard let sec = Section(rawValue: section) else { return 0 }
-        switch sec {
-        case .capture:
-            let hasError = !(store.tunnel.lastError?.isEmpty ?? true)
-            return hasError ? 2 : 1
-        case .filters:
-            return store.captures.isEmpty ? 0 : 1
-        case .traffic:
-            return max(1, store.filteredCaptures.count)
-        }
-    }
-
-    func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == Section.capture.rawValue else { return nil }
-        if !store.isEffectivelyConnected && store.captures.isEmpty {
-            return "Intercepts HTTP/HTTPS traffic from apps using the system proxy."
-        }
-        return nil
-    }
-
-    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard section == Section.traffic.rawValue else { return nil }
-        guard !store.captures.isEmpty || store.isEffectivelyConnected else { return nil }
-
-        let container = UIView()
-        let left = UILabel()
-        left.text = "TRAFFIC"
-        left.font = .preferredFont(forTextStyle: .footnote)
-        left.textColor = .secondaryLabel
-        left.translatesAutoresizingMaskIntoConstraints = false
-
-        let right = UILabel()
-        right.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        right.textColor = .secondaryLabel
-        right.translatesAutoresizingMaskIntoConstraints = false
-        if store.isFiltered {
-            right.text = "\(store.filteredCaptures.count) of \(store.captures.count)"
-        } else if !store.captures.isEmpty {
-            right.text = "\(store.captures.count) · \(Capture.formatBytes(store.totalBytes))"
-        }
-
-        container.addSubview(left)
-        container.addSubview(right)
-        NSLayoutConstraint.activate([
-            left.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-            left.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
-            left.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
-
-            right.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
-            right.centerYAnchor.constraint(equalTo: left.centerYAnchor),
-        ])
-        return container
+        max(1, store.filteredCaptures.count)
     }
 
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        guard let sec = Section(rawValue: section) else { return 0 }
-        switch sec {
-        case .capture:
-            return 8
-        case .filters:
-            return store.captures.isEmpty ? 0.01 : 4
-        case .traffic:
-            return (!store.captures.isEmpty || store.isEffectivelyConnected) ? UITableView.automaticDimension : 0.01
-        }
+        0.01
     }
 
     func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
-        guard let sec = Section(rawValue: section) else { return 0 }
-        switch sec {
-        case .capture:
-            return (!store.isEffectivelyConnected && store.captures.isEmpty) ? UITableView.automaticDimension : 6
-        case .filters:
-            return store.captures.isEmpty ? 0.01 : 4
-        case .traffic:
-            return 16
-        }
+        16
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        guard let sec = Section(rawValue: indexPath.section) else { return UITableViewCell() }
-        switch sec {
-        case .capture:
-            if indexPath.row == 0 {
-                let cell = tableView.dequeueReusableCell(withIdentifier: CaptureToggleCell.reuseIdentifier, for: indexPath) as! CaptureToggleCell
-                let isActive = store.isEffectivelyConnected || store.tunnel.isConnectedOrConnecting
-                let isBusy = store.isStartingVPN || store.tunnel.isTransitioning
-                let isDisabled = store.tunnel.status == .disconnecting || store.isStartingVPN
+        if store.filteredCaptures.isEmpty {
+            let cell = tableView.dequeueReusableCell(withIdentifier: EmptyStateCell.reuseIdentifier, for: indexPath) as! EmptyStateCell
+            if store.isFiltered {
                 cell.configure(
-                    subtitle: proxySubtitle,
-                    isOn: isActive,
-                    isBusy: isBusy,
-                    isDisabled: isDisabled
+                    title: L10n.t(.noMatchingRequests),
+                    message: L10n.t(.noMatchingMessage),
+                    showReset: true
                 )
-                cell.onToggle = { [weak self] enabled in
-                    self?.store.setVPNEnabled(enabled)
-                }
-                return cell
+            } else if store.isEffectivelyConnected {
+                cell.configure(
+                    title: L10n.t(.listeningForTraffic),
+                    message: L10n.t(.listeningMessage),
+                    showReset: false
+                )
             } else {
-                let cell = tableView.dequeueReusableCell(withIdentifier: ErrorBannerCell.reuseIdentifier, for: indexPath) as! ErrorBannerCell
-                cell.configure(message: store.tunnel.lastError ?? "")
-                cell.onDismiss = { [weak self] in
-                    self?.store.tunnel.clearError()
-                }
-                return cell
+                cell.configure(
+                    title: L10n.t(.noCapturesYet),
+                    message: L10n.t(.noCapturesMessage),
+                    showReset: false
+                )
             }
-
-        case .filters:
-            let cell = tableView.dequeueReusableCell(withIdentifier: FilterChipsCell.reuseIdentifier, for: indexPath) as! FilterChipsCell
-            var counts: [CaptureFilter: Int] = [:]
-            for filter in CaptureFilter.allCases {
-                counts[filter] = store.count(for: filter)
+            cell.onResetFilters = { [weak self] in
+                guard let self else { return }
+                self.searchController.searchBar.text = ""
+                self.store.resetFilters()
             }
-            cell.configure(selected: store.selectedFilter, counts: counts)
-            cell.onSelect = { [weak self] filter in
-                self?.store.selectedFilter = filter
-            }
-            return cell
-
-        case .traffic:
-            if store.filteredCaptures.isEmpty {
-                let cell = tableView.dequeueReusableCell(withIdentifier: EmptyStateCell.reuseIdentifier, for: indexPath) as! EmptyStateCell
-                if store.isFiltered {
-                    cell.configure(
-                        title: "No Matching Requests",
-                        message: "Try a different search query or clear your filters.",
-                        showReset: true
-                    )
-                } else if store.isEffectivelyConnected {
-                    cell.configure(
-                        title: "Listening for Traffic",
-                        message: "Open Safari or another app to inspect HTTP and HTTPS requests.",
-                        showReset: false
-                    )
-                } else {
-                    cell.configure(
-                        title: "No Captures Yet",
-                        message: "Enable Capture above to start inspecting requests.",
-                        showReset: false
-                    )
-                }
-                cell.onResetFilters = { [weak self] in
-                    guard let self else { return }
-                    self.searchController.searchBar.text = ""
-                    self.store.resetFilters()
-                }
-                return cell
-            }
-
-            let cell = tableView.dequeueReusableCell(withIdentifier: CaptureTableViewCell.reuseIdentifier, for: indexPath) as! CaptureTableViewCell
-            let capture = store.filteredCaptures[indexPath.row]
-            cell.configure(with: capture, isFavorite: store.isFavorite(capture))
             return cell
         }
+
+        let cell = tableView.dequeueReusableCell(withIdentifier: CaptureTableViewCell.reuseIdentifier, for: indexPath) as! CaptureTableViewCell
+        let capture = store.filteredCaptures[indexPath.row]
+        cell.configure(with: capture, isFavorite: store.isFavorite(capture))
+        return cell
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == Section.traffic.rawValue,
-              !store.filteredCaptures.isEmpty,
+        guard !store.filteredCaptures.isEmpty,
               store.filteredCaptures.indices.contains(indexPath.row)
         else { return }
         let capture = store.filteredCaptures[indexPath.row]
@@ -332,24 +463,36 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
         navigationController?.pushViewController(detail, animated: true)
     }
 
+    func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        store.filteredCaptures.indices.contains(indexPath.row)
+    }
+
     func tableView(
         _ tableView: UITableView,
         trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
     ) -> UISwipeActionsConfiguration? {
-        guard indexPath.section == Section.traffic.rawValue,
-              !store.filteredCaptures.isEmpty,
+        guard !store.filteredCaptures.isEmpty,
               store.filteredCaptures.indices.contains(indexPath.row)
         else { return nil }
 
         let capture = store.filteredCaptures[indexPath.row]
         let isFav = store.isFavorite(capture)
-        let action = UIContextualAction(style: .normal, title: isFav ? "Unfavorite" : "Favorite") { [weak self] _, _, completion in
+        let cell = tableView.cellForRow(at: indexPath)
+        let action = UIContextualAction(
+            style: .normal,
+            title: isFav ? L10n.t(.unfavorite) : L10n.t(.favorite)
+        ) { [weak self] _, _, completion in
             guard let self else {
                 completion(false)
                 return
             }
-            let added = self.store.toggleFavorite(capture)
-            self.toast.show(added ? "Added to Favorites" : "Removed from Favorites")
+            FavoriteFlow.toggleFavorite(
+                capture,
+                store: self.store,
+                from: self,
+                toast: self.toast,
+                sourceView: cell
+            )
             completion(true)
         }
         action.image = UIImage(systemName: isFav ? "star.slash" : "star.fill")
@@ -362,8 +505,7 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
         contextMenuConfigurationForRowAt indexPath: IndexPath,
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard indexPath.section == Section.traffic.rawValue,
-              !store.filteredCaptures.isEmpty,
+        guard !store.filteredCaptures.isEmpty,
               store.filteredCaptures.indices.contains(indexPath.row)
         else { return nil }
 
@@ -374,156 +516,56 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
             guard let self else { return nil }
             let isFav = self.store.isFavorite(capture)
             let favAction = UIAction(
-                title: isFav ? "Remove from Favorites" : "Add to Favorites",
+                title: isFav ? L10n.t(.removeFromFavorites) : L10n.t(.addToFavorites),
                 image: UIImage(systemName: isFav ? "star.slash" : "star")
             ) { _ in
-                let added = self.store.toggleFavorite(capture)
-                self.toast.show(added ? "Added to Favorites" : "Removed from Favorites")
+                FavoriteFlow.toggleFavorite(
+                    capture,
+                    store: self.store,
+                    from: self,
+                    toast: self.toast,
+                    sourceView: cell
+                )
             }
 
             var copyActions: [UIAction] = [
-                UIAction(title: "Copy URL") { _ in
-                    self.toast.copy(capture.fullURL, label: "Copied URL")
+                UIAction(title: L10n.t(.copyURL)) { _ in
+                    self.toast.copy(capture.fullURL, label: L10n.t(.copiedURL))
                 },
-                UIAction(title: "Copy as cURL") { _ in
-                    self.toast.copy(capture.cURLCommand, label: "Copied cURL")
+                UIAction(title: L10n.t(.copyCURL)) { _ in
+                    self.toast.copy(capture.cURLCommand, label: L10n.t(.copiedCURL))
                 },
             ]
             if !capture.respPreview.isEmpty {
-                copyActions.append(UIAction(title: "Copy Response Body") { _ in
-                    self.toast.copy(capture.respPreview, label: "Copied Response Body")
+                copyActions.append(UIAction(title: L10n.t(.copyResponseBody)) { _ in
+                    self.toast.copy(capture.respPreview, label: L10n.t(.copiedResponseBody))
                 })
             }
 
-            let shareAction = UIAction(title: "Share Capture", image: UIImage(systemName: "square.and.arrow.up")) { _ in
+            let exportAction = UIAction(
+                title: L10n.t(.exportHAR),
+                image: UIImage(systemName: "arrow.up.doc")
+            ) { _ in
+                HARExporter.export(
+                    captures: [capture],
+                    suggestedName: HARExporter.singleCaptureName(capture),
+                    from: self,
+                    sourceView: cell
+                )
+            }
+            let shareAction = UIAction(
+                title: L10n.t(.shareCapture),
+                image: UIImage(systemName: "square.and.arrow.up")
+            ) { _ in
                 self.share(capture, sourceView: cell)
             }
 
             return UIMenu(children: [
                 UIMenu(options: .displayInline, children: [favAction]),
                 UIMenu(options: .displayInline, children: copyActions),
+                exportAction,
                 shareAction,
             ])
         }
-    }
-}
-
-// MARK: - Capture Toggle & Error Cells
-
-private final class CaptureToggleCell: UITableViewCell {
-    static let reuseIdentifier = "CaptureToggleCell"
-
-    var onToggle: ((Bool) -> Void)?
-
-    private let titleLabel = UILabel()
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let subtitleLabel = UILabel()
-    private let toggleSwitch = UISwitch()
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        selectionStyle = .none
-
-        titleLabel.text = "Capture"
-        titleLabel.font = .preferredFont(forTextStyle: .body)
-        titleLabel.textColor = .label
-
-        spinner.hidesWhenStopped = true
-        spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
-
-        subtitleLabel.font = .preferredFont(forTextStyle: .footnote)
-        subtitleLabel.textColor = .secondaryLabel
-
-        let subtitleStack = UIStackView(arrangedSubviews: [spinner, subtitleLabel])
-        subtitleStack.axis = .horizontal
-        subtitleStack.alignment = .center
-        subtitleStack.spacing = 6
-
-        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleStack])
-        textStack.axis = .vertical
-        textStack.spacing = 2
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-
-        toggleSwitch.onTintColor = .systemGreen
-        toggleSwitch.addTarget(self, action: #selector(switchChanged), for: .valueChanged)
-        accessoryView = toggleSwitch
-
-        contentView.addSubview(textStack)
-        NSLayoutConstraint.activate([
-            textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
-            textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -12),
-        ])
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure(subtitle: String, isOn: Bool, isBusy: Bool, isDisabled: Bool) {
-        subtitleLabel.text = subtitle
-        if toggleSwitch.isOn != isOn {
-            toggleSwitch.setOn(isOn, animated: true)
-        }
-        toggleSwitch.isEnabled = !isDisabled
-        if isBusy {
-            spinner.startAnimating()
-        } else {
-            spinner.stopAnimating()
-        }
-    }
-
-    @objc private func switchChanged() {
-        onToggle?(toggleSwitch.isOn)
-    }
-}
-
-private final class ErrorBannerCell: UITableViewCell {
-    static let reuseIdentifier = "ErrorBannerCell"
-
-    var onDismiss: (() -> Void)?
-
-    private let messageLabel = UILabel()
-    private let dismissButton = UIButton(type: .system)
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        selectionStyle = .none
-
-        messageLabel.font = .preferredFont(forTextStyle: .footnote)
-        messageLabel.textColor = .systemRed
-        messageLabel.numberOfLines = 0
-
-        dismissButton.setTitle("Dismiss", for: .normal)
-        dismissButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        dismissButton.setTitleColor(.systemRed, for: .normal)
-        dismissButton.setContentHuggingPriority(.required, for: .horizontal)
-        dismissButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        dismissButton.addAction(UIAction { [weak self] _ in
-            self?.onDismiss?()
-        }, for: .touchUpInside)
-
-        let stack = UIStackView(arrangedSubviews: [messageLabel, dismissButton])
-        stack.axis = .horizontal
-        stack.alignment = .top
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        contentView.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
-            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-        ])
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure(message: String) {
-        messageLabel.text = message
     }
 }

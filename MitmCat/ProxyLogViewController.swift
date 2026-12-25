@@ -11,6 +11,8 @@ final class ProxyLogViewController: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private lazy var toast = ToastPresenter(hostView: view)
     private var cancellables: Set<AnyCancellable> = []
+    private var languageObserver: NSObjectProtocol?
+    private var doneItem: UIBarButtonItem?
 
     init(store: CaptureStore) {
         self.store = store
@@ -23,15 +25,16 @@ final class ProxyLogViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Logs"
         view.backgroundColor = .systemGroupedBackground
 
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: "Done",
+        let done = UIBarButtonItem(
+            title: L10n.t(.done),
             style: .done,
             target: self,
             action: #selector(dismissSelf)
         )
+        doneItem = done
+        navigationItem.leftBarButtonItem = done
 
         textView.translatesAutoresizingMaskIntoConstraints = false
         textView.isEditable = false
@@ -86,6 +89,16 @@ final class ProxyLogViewController: UIViewController {
             }
             .store(in: &cancellables)
 
+        languageObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshUI()
+            }
+        }
+
         refreshUI(scrollToBottom: false)
         Task { @MainActor in
             await store.fetchProxyLog()
@@ -93,20 +106,28 @@ final class ProxyLogViewController: UIViewController {
         }
     }
 
+    deinit {
+        if let languageObserver {
+            NotificationCenter.default.removeObserver(languageObserver)
+        }
+    }
+
     private func refreshUI(scrollToBottom: Bool = false) {
+        title = L10n.t(.logs)
+        doneItem?.title = L10n.t(.done)
         let combined = store.combinedLogText
         let trimmed = combined.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var items: [UIBarButtonItem] = []
         if !trimmed.isEmpty {
-            let clearItem = UIBarButtonItem(title: "Clear", style: .plain, target: self, action: #selector(clearLogs))
+            let clearItem = UIBarButtonItem(title: L10n.t(.clear), style: .plain, target: self, action: #selector(clearLogs))
             clearItem.tintColor = .systemRed
-            let copyItem = UIBarButtonItem(title: "Copy", style: .plain, target: self, action: #selector(copyLogs))
+            let copyItem = UIBarButtonItem(title: L10n.t(.copy), style: .plain, target: self, action: #selector(copyLogs))
             items.append(clearItem)
             items.append(copyItem)
         }
         if store.isEffectivelyConnected {
-            let refreshItem = UIBarButtonItem(title: "Refresh", style: .plain, target: self, action: #selector(refreshLogs))
+            let refreshItem = UIBarButtonItem(title: L10n.t(.refresh), style: .plain, target: self, action: #selector(refreshLogs))
             items.append(refreshItem)
         }
         navigationItem.rightBarButtonItems = items
@@ -119,8 +140,8 @@ final class ProxyLogViewController: UIViewController {
             spinner.stopAnimating()
             textView.isHidden = true
             emptyStack.isHidden = false
-            emptyTitleLabel.text = "No Logs Yet"
-            emptyMessageLabel.text = "Tunnel diagnostics and proxy logs will appear here."
+            emptyTitleLabel.text = L10n.t(.noLogsYet)
+            emptyMessageLabel.text = L10n.t(.noLogsMessage)
         } else {
             spinner.stopAnimating()
             textView.isHidden = false
@@ -150,7 +171,7 @@ final class ProxyLogViewController: UIViewController {
     }
 
     @objc private func copyLogs() {
-        toast.copy(store.combinedLogText, label: "Copied Logs")
+        toast.copy(store.combinedLogText, label: L10n.t(.copiedLogs))
     }
 
     @objc private func clearLogs() {

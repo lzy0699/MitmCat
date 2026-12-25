@@ -99,7 +99,7 @@ final class BadgeLabel: UILabel {
     }
 
     func configureActivePill() {
-        text = "Active"
+        text = L10n.t(.active)
         font = .systemFont(ofSize: 11, weight: .semibold)
         textColor = .systemGreen
         backgroundColor = UIColor.systemGreen.withAlphaComponent(0.12)
@@ -120,10 +120,10 @@ final class ToastPresenter {
         self.hostView = hostView
     }
 
-    func copy(_ text: String, label: String = "Copied") {
+    func copy(_ text: String, label: String? = nil) {
         UIPasteboard.general.string = text
         Haptics.selection()
-        show(label)
+        show(label ?? L10n.t(.copied))
     }
 
     func show(_ message: String) {

@@ -13,6 +13,14 @@ enum CaptureFilter: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var displayTitle: String {
+        switch self {
+        case .all: return L10n.t(.filterAll)
+        case .errors: return L10n.t(.filterErrors)
+        case .json, .https, .get, .post: return rawValue
+        }
+    }
+
     func matches(_ capture: Capture) -> Bool {
         switch self {
         case .all:
@@ -38,6 +46,7 @@ final class CaptureStore: ObservableObject {
     @Published private(set) var captures: [Capture] = []
     @Published private(set) var sessions: [CaptureSession] = []
     @Published private(set) var favorites: [FavoriteCapture] = []
+    @Published private(set) var favoriteGroups: [FavoriteGroup] = []
     @Published private(set) var activeSessionID: UUID?
 
     @Published var searchText: String = ""
@@ -55,6 +64,8 @@ final class CaptureStore: ObservableObject {
     init() {
         sessions = HistoryPersistence.loadSessions()
         favorites = HistoryPersistence.loadFavorites()
+        favoriteGroups = HistoryPersistence.loadFavoriteGroups()
+        migrateFavoritesIntoGroupsIfNeeded()
         favoriteIDs = Set(favorites.map(\.id))
 
         tunnel.objectWillChange
@@ -246,47 +257,132 @@ final class CaptureStore: ObservableObject {
         HistoryPersistence.saveSessions(sessions)
     }
 
+    func renameSession(id: UUID, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = sessions.firstIndex(where: { $0.id == id })
+        else { return }
+        sessions[idx].name = trimmed
+        HistoryPersistence.saveSessions(sessions)
+    }
+
     // MARK: - Favorites
+
+    /// One-time migration: favorites saved before groups existed (no
+    /// groupID) move into an auto-created default group. Also rescues any
+    /// favorite pointing at a group that no longer exists.
+    private func migrateFavoritesIntoGroupsIfNeeded() {
+        let migratedKey = "favoriteGroupsMigrated"
+        let alreadyMigrated = UserDefaults.standard.bool(forKey: migratedKey)
+        let knownGroupIDs = Set(favoriteGroups.map(\.id))
+        let hasOrphans = favorites.contains { favorite in
+            guard let groupID = favorite.groupID else { return true }
+            return !knownGroupIDs.contains(groupID)
+        }
+
+        if favoriteGroups.isEmpty && !alreadyMigrated {
+            favoriteGroups = [FavoriteGroup(name: "Default", isDefault: true)]
+            HistoryPersistence.saveFavoriteGroups(favoriteGroups)
+        }
+        if hasOrphans {
+            if favoriteGroups.isEmpty {
+                favoriteGroups = [FavoriteGroup(name: "Default", isDefault: true)]
+                HistoryPersistence.saveFavoriteGroups(favoriteGroups)
+            }
+            let targetID = favoriteGroups[0].id
+            let validIDs = Set(favoriteGroups.map(\.id))
+            for idx in favorites.indices {
+                if let groupID = favorites[idx].groupID, validIDs.contains(groupID) {
+                    continue
+                }
+                favorites[idx].groupID = targetID
+            }
+            HistoryPersistence.saveFavorites(favorites)
+        }
+        UserDefaults.standard.set(true, forKey: migratedKey)
+    }
+
+    func favorites(inGroup groupID: UUID) -> [FavoriteCapture] {
+        favorites.filter { $0.groupID == groupID }
+    }
+
+    func group(withID groupID: UUID) -> FavoriteGroup? {
+        favoriteGroups.first { $0.id == groupID }
+    }
+
+    /// Creates a group, or returns the existing group when the name is
+    /// already taken (case-insensitive), so creating from the favorite
+    /// picker merges into the same-named group instead of duplicating it.
+    @discardableResult
+    func createFavoriteGroup(named name: String) -> FavoriteGroup {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let existing = favoriteGroups.first(where: {
+            $0.displayName.caseInsensitiveCompare(trimmed) == .orderedSame
+        }) {
+            return existing
+        }
+        let group = FavoriteGroup(name: trimmed)
+        favoriteGroups.append(group)
+        HistoryPersistence.saveFavoriteGroups(favoriteGroups)
+        return group
+    }
+
+    /// Returns false without changing anything when another group already
+    /// uses the name.
+    @discardableResult
+    func renameFavoriteGroup(id: UUID, name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = favoriteGroups.firstIndex(where: { $0.id == id })
+        else { return false }
+        let duplicate = favoriteGroups.contains {
+            $0.id != id && $0.displayName.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        guard !duplicate else { return false }
+        favoriteGroups[idx].name = trimmed
+        favoriteGroups[idx].isDefault = false
+        HistoryPersistence.saveFavoriteGroups(favoriteGroups)
+        return true
+    }
+
+    /// Deletes the group together with every favorite inside it.
+    func deleteFavoriteGroup(id: UUID) {
+        Haptics.impact(.light)
+        let removedIDs = favorites.filter { $0.groupID == id }.map(\.id)
+        for removedID in removedIDs {
+            favoriteIDs.remove(removedID)
+        }
+        favorites.removeAll { $0.groupID == id }
+        favoriteGroups.removeAll { $0.id == id }
+        HistoryPersistence.saveFavorites(favorites)
+        HistoryPersistence.saveFavoriteGroups(favoriteGroups)
+    }
 
     func isFavorite(_ capture: Capture) -> Bool {
         favoriteIDs.contains(capture.fingerprint)
     }
 
-    @discardableResult
-    func toggleFavorite(_ capture: Capture) -> Bool {
+    func addFavorite(_ capture: Capture, to groupID: UUID) {
         let key = capture.fingerprint
         Haptics.selection()
-        if favoriteIDs.contains(key) {
-            favoriteIDs.remove(key)
-            favorites.removeAll { $0.id == key }
-            HistoryPersistence.saveFavorites(favorites)
-            return false
-        } else {
-            favoriteIDs.insert(key)
-            let entry = FavoriteCapture(capture: capture, savedAt: Date())
-            favorites.insert(entry, at: 0)
-            HistoryPersistence.saveFavorites(favorites)
-            return true
-        }
+        guard !favoriteIDs.contains(key) else { return }
+        favoriteIDs.insert(key)
+        let entry = FavoriteCapture(capture: capture, savedAt: Date(), groupID: groupID)
+        favorites.insert(entry, at: 0)
+        HistoryPersistence.saveFavorites(favorites)
+    }
+
+    func removeFavorite(_ capture: Capture) {
+        Haptics.selection()
+        favoriteIDs.remove(capture.fingerprint)
+        favorites.removeAll { $0.id == capture.fingerprint }
+        HistoryPersistence.saveFavorites(favorites)
     }
 
     func removeFavorite(_ favorite: FavoriteCapture) {
         Haptics.impact(.light)
         favoriteIDs.remove(favorite.id)
         favorites.removeAll { $0.id == favorite.id }
-        HistoryPersistence.saveFavorites(favorites)
-    }
-
-    func removeFavorites(at offsets: IndexSet) {
-        Haptics.impact(.light)
-        let removedIDs = offsets.compactMap { index -> String? in
-            guard favorites.indices.contains(index) else { return nil }
-            return favorites[index].id
-        }
-        for id in removedIDs {
-            favoriteIDs.remove(id)
-        }
-        favorites.remove(atOffsets: offsets)
         HistoryPersistence.saveFavorites(favorites)
     }
 
@@ -308,17 +404,17 @@ final class CaptureStore: ObservableObject {
             "Status: \(tunnel.statusText)",
             "Channel: \(tunnel.activeTransportDescription)",
         ].joined(separator: "\n")
-        sections.append("=== Diagnostics ===\n\(header)")
+        sections.append("=== \(L10n.t(.diagnostics)) ===\n\(header)")
 
         if !tunnel.diagnosticLogs.isEmpty {
-            sections.append("=== Tunnel Events ===\n\(tunnel.diagnosticLogs.joined(separator: "\n"))")
+            sections.append("=== \(L10n.t(.tunnelEvents)) ===\n\(tunnel.diagnosticLogs.joined(separator: "\n"))")
         }
 
         let trimmedProxy = proxyLog.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedProxy.isEmpty {
-            sections.append("=== Proxy Logs ===\n\(trimmedProxy)")
+            sections.append("=== \(L10n.t(.proxyLogs)) ===\n\(trimmedProxy)")
         } else if tunnel.status == .connected {
-            sections.append("=== Proxy Logs ===\n(No proxy log entries yet)")
+            sections.append("=== \(L10n.t(.proxyLogs)) ===\n\(L10n.t(.noProxyLogEntries))")
         }
         return sections.joined(separator: "\n\n")
     }

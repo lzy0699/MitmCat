@@ -5,6 +5,16 @@ struct CaptureSession: Codable, Identifiable, Hashable {
     let startedAt: Date
     var endedAt: Date?
     var captures: [Capture]
+    /// Custom name set by renaming; nil falls back to the start date/time.
+    /// Optional so sessions saved by older versions decode unchanged.
+    var name: String? = nil
+
+    var displayName: String {
+        if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return name
+        }
+        return formattedStartDateTime
+    }
 
     var requestCount: Int {
         captures.count
@@ -59,11 +69,16 @@ struct FavoriteCapture: Codable, Identifiable, Hashable {
     let id: String
     let savedAt: Date
     let capture: Capture
+    /// Group this favorite belongs to. Optional so favorites saved before
+    /// groups existed decode unchanged; they are migrated into the default
+    /// group on first launch of the grouped version.
+    var groupID: UUID?
 
-    init(capture: Capture, savedAt: Date = Date()) {
+    init(capture: Capture, savedAt: Date = Date(), groupID: UUID? = nil) {
         self.id = capture.fingerprint
         self.savedAt = savedAt
         self.capture = capture
+        self.groupID = groupID
     }
 
     var formattedSavedAt: String {
@@ -75,6 +90,26 @@ struct FavoriteCapture: Codable, Identifiable, Hashable {
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter
     }()
+}
+
+struct FavoriteGroup: Codable, Identifiable, Hashable {
+    let id: UUID
+    var name: String
+    let createdAt: Date
+    /// The auto-created migration target. Its name is shown localized
+    /// ("Default" / "默认分组") until the user renames it.
+    var isDefault: Bool
+
+    init(id: UUID = UUID(), name: String, createdAt: Date = Date(), isDefault: Bool = false) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+        self.isDefault = isDefault
+    }
+
+    var displayName: String {
+        isDefault ? L10n.t(.defaultGroup) : name
+    }
 }
 
 enum HistoryPersistence {
@@ -96,6 +131,10 @@ enum HistoryPersistence {
 
     private static var favoritesURL: URL {
         storageDirectory.appendingPathComponent("favorites.json")
+    }
+
+    private static var favoriteGroupsURL: URL {
+        storageDirectory.appendingPathComponent("favorite-groups.json")
     }
 
     private static let encoder: JSONEncoder = {
@@ -137,5 +176,19 @@ enum HistoryPersistence {
     static func saveFavorites(_ favorites: [FavoriteCapture]) {
         guard let data = try? encoder.encode(favorites) else { return }
         try? data.write(to: favoritesURL, options: [.atomic])
+    }
+
+    static func loadFavoriteGroups() -> [FavoriteGroup] {
+        guard let data = try? Data(contentsOf: favoriteGroupsURL),
+              let groups = try? decoder.decode([FavoriteGroup].self, from: data)
+        else {
+            return []
+        }
+        return groups
+    }
+
+    static func saveFavoriteGroups(_ groups: [FavoriteGroup]) {
+        guard let data = try? encoder.encode(groups) else { return }
+        try? data.write(to: favoriteGroupsURL, options: [.atomic])
     }
 }

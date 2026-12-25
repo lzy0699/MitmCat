@@ -30,7 +30,7 @@ targets:
         INFOPLIST_FILE: MitmCat/Info.plist
         CODE_SIGN_ENTITLEMENTS: Entitlements/MitmCat.entitlements
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "1.0"
+        MARKETING_VERSION: "1.1.3"
         CURRENT_PROJECT_VERSION: "1"
 
   PacketTunnel:
@@ -47,7 +47,7 @@ targets:
         INFOPLIST_FILE: PacketTunnel/Info.plist
         CODE_SIGN_ENTITLEMENTS: Entitlements/PacketTunnel.entitlements
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "1.0"
+        MARKETING_VERSION: "1.1.3"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_OBJC_BRIDGING_HEADER: PacketTunnel/PacketTunnel-Bridging-Header.h
         LIBRARY_SEARCH_PATHS:

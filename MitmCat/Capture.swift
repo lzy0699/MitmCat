@@ -151,28 +151,28 @@ struct Capture: Codable, Identifiable, Hashable {
     var detailText: String {
         var lines: [String] = []
         lines.append("\(method) \(fullURL)")
-        lines.append("Status: \(statusLabel)")
-        lines.append("Time: \(time)")
-        lines.append("Duration: \(formattedDuration)")
-        lines.append("Request size: \(reqSize) bytes")
-        lines.append("Response size: \(respSize) bytes")
+        lines.append("\(L10n.t(.detailStatus)): \(statusLabel)")
+        lines.append("\(L10n.t(.detailTime)): \(time)")
+        lines.append("\(L10n.t(.detailDuration)): \(formattedDuration)")
+        lines.append("\(L10n.t(.detailRequestSize)): \(reqSize) bytes")
+        lines.append("\(L10n.t(.detailResponseSize)): \(respSize) bytes")
         if let error, !error.isEmpty {
-            lines.append("Error: \(error)")
+            lines.append("\(L10n.t(.detailError)): \(error)")
         }
         lines.append("")
-        lines.append("--- Request headers ---")
+        lines.append("--- \(L10n.t(.detailRequestHeaders)) ---")
         lines.append(Self.formatHeaders(reqHeaders))
         if !reqPreview.isEmpty {
             lines.append("")
-            lines.append("--- Request body ---")
+            lines.append("--- \(L10n.t(.detailRequestBody)) ---")
             lines.append(reqPreview)
         }
         lines.append("")
-        lines.append("--- Response headers ---")
+        lines.append("--- \(L10n.t(.detailResponseHeaders)) ---")
         lines.append(Self.formatHeaders(respHeaders))
         if !respPreview.isEmpty {
             lines.append("")
-            lines.append("--- Response body ---")
+            lines.append("--- \(L10n.t(.detailResponseBody)) ---")
             lines.append(respPreview)
         }
         return lines.joined(separator: "\n")
