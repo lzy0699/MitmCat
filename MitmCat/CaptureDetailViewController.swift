@@ -776,7 +776,11 @@ private final class BodyPreviewCardView: UIView {
             copyBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
             copyBtn.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
-                self.onCopy(self.displayedText, "Copied Body")
+                if let payload = Capture.base64Payload(from: self.rawBody) {
+                    self.onCopy(payload, "Copied Base64")
+                } else {
+                    self.onCopy(self.displayedText, "Copied Body")
+                }
             }, for: .touchUpInside)
             headerBar.addArrangedSubview(copyBtn)
         }
@@ -811,7 +815,7 @@ private final class BodyPreviewCardView: UIView {
 
             if Capture.isBinaryPreview(rawBody) {
                 let binLabel = UILabel()
-                binLabel.text = "Binary payload (Base64 preview)"
+                binLabel.text = "Binary payload (Base64 preview) · Tap to copy"
                 binLabel.font = .preferredFont(forTextStyle: .caption1)
                 binLabel.textColor = .secondaryLabel
                 contentStack.addArrangedSubview(binLabel)
@@ -848,6 +852,14 @@ private final class BodyPreviewCardView: UIView {
             contentStack.addArrangedSubview(wrappedTextView)
             contentStack.addArrangedSubview(horizontalScroll)
             refreshCodeDisplay()
+
+            if Capture.base64Payload(from: rawBody) != nil {
+                for tv in [wrappedTextView, unwrappedTextView] {
+                    let tap = UITapGestureRecognizer(target: self, action: #selector(copyBase64Payload))
+                    tap.cancelsTouchesInView = false
+                    tv.addGestureRecognizer(tap)
+                }
+            }
         }
 
         let root = UIStackView(arrangedSubviews: [headerBar, divider, contentStack])
@@ -864,6 +876,11 @@ private final class BodyPreviewCardView: UIView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func copyBase64Payload() {
+        guard let payload = Capture.base64Payload(from: rawBody) else { return }
+        onCopy(payload, "Copied Base64")
     }
 
     private func configureCodeTextView(_ tv: UITextView) {

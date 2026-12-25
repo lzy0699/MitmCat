@@ -193,6 +193,14 @@ struct Capture: Codable, Identifiable, Hashable {
         text.hasPrefix("[binary ")
     }
 
+    /// The pure Base64 string from a "[binary N bytes] base64:..." preview,
+    /// without the "[binary ...] base64:" prefix.
+    static func base64Payload(from text: String) -> String? {
+        guard isBinaryPreview(text), let range = text.range(of: "base64:") else { return nil }
+        let payload = text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return payload.isEmpty ? nil : payload
+    }
+
     static func prettyJSON(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isBinaryPreview(trimmed) else { return nil }
