@@ -940,7 +940,7 @@ func (p *proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			ReqSize:     reqPreview.total,
 			ReqHeaders:  reqHeaders,
 			RespHeaders: map[string][]string{},
-			ReqPreview:  makePreviewWithEncoding(reqPreview.buf, reqPreview.total, r.Header.Get("Content-Encoding")),
+			ReqPreview:  makePreviewWithEncoding(reqPreview.buf, reqPreview.total, r.Header.Get("Content-Encoding"), r.Header.Get("Content-Type")),
 			Error:       err.Error(),
 		})
 		http.Error(w, "mitmcat: upstream error: "+err.Error(), http.StatusBadGateway)
@@ -978,8 +978,8 @@ func (p *proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		RespSize:    respBytes,
 		ReqHeaders:  reqHeaders,
 		RespHeaders: respHeaders,
-		ReqPreview:  makePreviewWithEncoding(reqPreview.buf, reqPreview.total, r.Header.Get("Content-Encoding")),
-		RespPreview: makePreviewWithEncoding(respPreview.buf, respPreview.total, resp.Header.Get("Content-Encoding")),
+		ReqPreview:  makePreviewWithEncoding(reqPreview.buf, reqPreview.total, r.Header.Get("Content-Encoding"), r.Header.Get("Content-Type")),
+		RespPreview: makePreviewWithEncoding(respPreview.buf, respPreview.total, resp.Header.Get("Content-Encoding"), resp.Header.Get("Content-Type")),
 	}
 	if copyErr != nil {
 		c.Error = copyErr.Error()

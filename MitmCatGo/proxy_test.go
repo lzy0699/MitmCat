@@ -209,7 +209,7 @@ func TestMakePreviewWithEncodingBrotli(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := makePreviewWithEncoding(raw, int64(len(raw)), "br")
+	got := makePreviewWithEncoding(raw, int64(len(raw)), "br", "application/json; charset=utf-8")
 	if !strings.HasPrefix(got, `{"status":1,"app_id":"ca-app-pub-7121772290608784~8137373682"`) {
 		t.Fatalf("unexpected preview: %.120s", got)
 	}

@@ -8,11 +8,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"mime"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/andybalholm/brotli"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/htmlindex"
+	xunicode "golang.org/x/text/encoding/unicode"
 )
 
 type Capture struct {
@@ -114,25 +120,26 @@ func capturesSinceJSON(afterID int64) string {
 const maxPreviewBytes = 16 * 1024
 
 // makePreviewWithEncoding decompresses a copy of the captured bytes for
-// display when Content-Encoding is br/gzip/deflate. The bytes forwarded to
-// the client are untouched; on any decode failure it falls back to the raw
-// preview.
-func makePreviewWithEncoding(data []byte, totalLen int64, encoding string) string {
-	encoding = strings.TrimSpace(strings.ToLower(encoding))
-	if encoding == "" || encoding == "identity" || len(data) == 0 {
-		return makePreview(data, totalLen)
+// display when Content-Encoding is br/gzip/deflate, then decodes the text
+// using the charset from Content-Type (see decodePreviewText). The bytes
+// forwarded to the client are untouched; on any decompression failure it
+// falls back to the raw preview.
+func makePreviewWithEncoding(data []byte, totalLen int64, contentEncoding, contentType string) string {
+	contentEncoding = strings.TrimSpace(strings.ToLower(contentEncoding))
+	if contentEncoding == "" || contentEncoding == "identity" || len(data) == 0 {
+		return makePreview(data, totalLen, contentType)
 	}
 	// Encodings are listed in the order they were applied, so undo reversed.
-	parts := strings.Split(encoding, ",")
+	parts := strings.Split(contentEncoding, ",")
 	decoded := data
 	for i := len(parts) - 1; i >= 0; i-- {
 		out, ok := decodePreview(decoded, strings.TrimSpace(parts[i]))
 		if !ok {
-			return makePreview(data, totalLen)
+			return makePreview(data, totalLen, contentType)
 		}
 		decoded = out
 	}
-	return makePreview(decoded, int64(len(decoded)))
+	return makePreview(decoded, int64(len(decoded)), contentType)
 }
 
 func decodePreview(data []byte, encoding string) ([]byte, bool) {
@@ -171,7 +178,7 @@ func decodePreview(data []byte, encoding string) ([]byte, bool) {
 	return out, true
 }
 
-func makePreview(data []byte, totalLen int64) string {
+func makePreview(data []byte, totalLen int64, contentType string) string {
 	if len(data) == 0 {
 		return ""
 	}
@@ -182,18 +189,144 @@ func makePreview(data []byte, totalLen int64) string {
 	if len(data) > maxPreviewBytes {
 		data = data[:maxPreviewBytes]
 	}
-	if strings.IndexByte(string(data), 0) >= 0 {
+	truncated := fullLen > len(data)
+	// UTF-16 text legitimately contains NUL bytes; everything else with a
+	// NUL is treated as binary before any charset decoding.
+	if !isUTF16(data, charsetLabel(contentType)) && bytes.IndexByte(data, 0) >= 0 {
 		limit := len(data)
 		if limit > 4096 {
 			limit = 4096
 		}
 		return "[binary " + itoa(fullLen) + " bytes] base64:" + base64.StdEncoding.EncodeToString(data[:limit])
 	}
-	text := strings.ToValidUTF8(string(data), "\uFFFD")
-	if fullLen > len(data) {
+	text := decodePreviewText(data, contentType, truncated)
+	if truncated {
 		text += "\n...[truncated]"
 	}
 	return text
+}
+
+// charsetLabel extracts the lower-cased charset parameter from a
+// Content-Type header value, or "" when absent/unparseable.
+func charsetLabel(contentType string) string {
+	if contentType == "" {
+		return ""
+	}
+	if _, params, err := mime.ParseMediaType(contentType); err == nil {
+		if cs, ok := params["charset"]; ok {
+			return strings.ToLower(strings.TrimSpace(cs))
+		}
+		return ""
+	}
+	// Malformed header: fall back to a manual scan for charset=.
+	lower := strings.ToLower(contentType)
+	i := strings.Index(lower, "charset=")
+	if i < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(contentType[i+len("charset="):])
+	if j := strings.IndexAny(rest, "; \t"); j >= 0 {
+		rest = rest[:j]
+	}
+	return strings.ToLower(strings.Trim(rest, `"'`))
+}
+
+func isUTF16(data []byte, label string) bool {
+	switch label {
+	case "utf-16", "utf-16le", "utf-16be", "ucs-2", "iso-10646-ucs-2":
+		return true
+	}
+	return bytes.HasPrefix(data, []byte{0xFF, 0xFE}) || bytes.HasPrefix(data, []byte{0xFE, 0xFF})
+}
+
+// decodePreviewText converts captured body bytes to display text.
+//
+//   - A declared non-UTF-8 charset (gb2312/gbk/gb18030, big5, shift_jis,
+//     euc-jp, euc-kr, iso-8859-1/windows-1252, utf-16, ...) is honored via
+//     the WHATWG label mapping in htmlindex.
+//   - UTF-8 (declared or undeclared) that is valid stays as-is.
+//   - Undeclared charset, or a utf-8 declaration the bytes don't live up
+//     to, falls back to GB18030 when that decodes cleanly to CJK text
+//     (many Chinese sites serve GBK JS/HTML with no or wrong charset);
+//     otherwise the previous lossy UTF-8 behavior is kept.
+//
+// When truncated is true the preview was cut at maxPreviewBytes, so a
+// trailing replacement char from a split multi-byte sequence is trimmed
+// instead of shown.
+func decodePreviewText(data []byte, contentType string, truncated bool) string {
+	label := charsetLabel(contentType)
+
+	// Byte order marks win when no charset is declared.
+	if label == "" {
+		switch {
+		case bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}):
+			label = "utf-8"
+		case bytes.HasPrefix(data, []byte{0xFF, 0xFE}), bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
+			label = "utf-16"
+		}
+	}
+
+	switch label {
+	case "", "utf-8", "utf8", "us-ascii", "ascii", "ansi_x3.4-1968":
+		if utf8.Valid(data) {
+			return strings.TrimPrefix(string(data), "\uFEFF")
+		}
+		if text, ok := decodeGB18030(data, truncated); ok {
+			return text
+		}
+		text := strings.ToValidUTF8(string(data), "\uFFFD")
+		if truncated {
+			text = strings.TrimSuffix(text, "\uFFFD")
+		}
+		return text
+	case "utf-16", "utf-16le", "ucs-2", "iso-10646-ucs-2":
+		return decodeWith(xunicode.UTF16(xunicode.LittleEndian, xunicode.UseBOM), data, truncated)
+	case "utf-16be":
+		return decodeWith(xunicode.UTF16(xunicode.BigEndian, xunicode.UseBOM), data, truncated)
+	default:
+		enc, err := htmlindex.Get(label)
+		if err != nil {
+			// Unknown label: treat like undeclared.
+			return decodePreviewText(data, "", truncated)
+		}
+		return decodeWith(enc, data, truncated)
+	}
+}
+
+func decodeWith(enc encoding.Encoding, data []byte, truncated bool) string {
+	out, err := enc.NewDecoder().Bytes(data)
+	if err != nil && len(out) == 0 {
+		return strings.ToValidUTF8(string(data), "\uFFFD")
+	}
+	text := string(out)
+	if truncated {
+		// A multi-byte character split by the preview cap decodes to a
+		// trailing U+FFFD; drop it rather than showing a bogus �.
+		text = strings.TrimSuffix(text, "\uFFFD")
+	}
+	return text
+}
+
+// decodeGB18030 is the undeclared/mislabeled-charset fallback. It only
+// adopts the result when it decodes without replacement characters and
+// actually contains CJK text, so binary or Latin-1 bodies keep the old
+// lossy UTF-8 preview instead of turning into mojibake.
+func decodeGB18030(data []byte, truncated bool) (string, bool) {
+	enc, err := htmlindex.Get("gb18030")
+	if err != nil {
+		return "", false
+	}
+	text := decodeWith(enc, data, truncated)
+	if strings.ContainsRune(text, '\uFFFD') {
+		return "", false
+	}
+	for _, r := range text {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
+			unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			return text, true
+		}
+	}
+	return "", false
 }
 
 func itoa(n int) string {
