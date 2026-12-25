@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -199,5 +200,17 @@ func TestControlEndpointAuthAndMixedTLSBypass(t *testing.T) {
 	p.markMITMWorked("edith.xiaohongshu.com", "443")
 	if !p.shouldBypass("edith.xiaohongshu.com", "443") {
 		t.Fatal("markMITMWorked must not clear active bypass")
+	}
+}
+
+func TestMakePreviewWithEncodingBrotli(t *testing.T) {
+	// Real AdMob pubsetting response captured on iOS 15: JSON, Content-Encoding: br.
+	raw, err := base64.StdEncoding.DecodeString("EywCAGRxrpSP7rB4dc+KLWXEzRH0B84J7ItOG86jKeiC93MmyA+lZyyDp98rm8YjV9ju8t1+CzZhkBNhX40/QpkHOVFA+yLQSZponaarWMVGG/FvEq655sqkwKCJgsaqjuOzAhFsy8aEQS2VDdqKwF4B9RawV+8Z1Cf6UweYNSZXe/j2WwitVCLkr2eQV7MrsN4SpmC6DbY3bMG8LGva1RWcuh50UPQQTm4L9vsKEC6ChbvH1/d7YFC7vkLQTGUauAQEgtg31md0tEO330UoCjJK+IKcYZnrf1mwYs5VDuZtrkrbmbAAP0ysSpRKBY+1iFPbu601VVrxuDDNqlC8NtpUxnAODFdd1WxXI19At25Tb3ebvmS25Jl+I3y9e7t7efpaBCAy/K8H")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := makePreviewWithEncoding(raw, int64(len(raw)), "br")
+	if !strings.HasPrefix(got, `{"status":1,"app_id":"ca-app-pub-7121772290608784~8137373682"`) {
+		t.Fatalf("unexpected preview: %.120s", got)
 	}
 }

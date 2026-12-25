@@ -1,11 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/andybalholm/brotli"
 )
 
 type Capture struct {
@@ -105,6 +112,64 @@ func capturesSinceJSON(afterID int64) string {
 }
 
 const maxPreviewBytes = 16 * 1024
+
+// makePreviewWithEncoding decompresses a copy of the captured bytes for
+// display when Content-Encoding is br/gzip/deflate. The bytes forwarded to
+// the client are untouched; on any decode failure it falls back to the raw
+// preview.
+func makePreviewWithEncoding(data []byte, totalLen int64, encoding string) string {
+	encoding = strings.TrimSpace(strings.ToLower(encoding))
+	if encoding == "" || encoding == "identity" || len(data) == 0 {
+		return makePreview(data, totalLen)
+	}
+	// Encodings are listed in the order they were applied, so undo reversed.
+	parts := strings.Split(encoding, ",")
+	decoded := data
+	for i := len(parts) - 1; i >= 0; i-- {
+		out, ok := decodePreview(decoded, strings.TrimSpace(parts[i]))
+		if !ok {
+			return makePreview(data, totalLen)
+		}
+		decoded = out
+	}
+	return makePreview(decoded, int64(len(decoded)))
+}
+
+func decodePreview(data []byte, encoding string) ([]byte, bool) {
+	var r io.Reader
+	switch encoding {
+	case "br":
+		r = brotli.NewReader(bytes.NewReader(data))
+	case "gzip", "x-gzip":
+		gz, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, false
+		}
+		defer gz.Close()
+		r = gz
+	case "deflate":
+		// HTTP deflate is zlib-wrapped in theory, raw flate in practice.
+		if zr, err := zlib.NewReader(bytes.NewReader(data)); err == nil {
+			defer zr.Close()
+			r = zr
+		} else {
+			fr := flate.NewReader(bytes.NewReader(data))
+			defer fr.Close()
+			r = fr
+		}
+	case "identity", "":
+		return data, true
+	default:
+		return nil, false
+	}
+	// The captured buffer may be a truncated prefix of the compressed
+	// stream; keep whatever decoded successfully.
+	out, _ := io.ReadAll(io.LimitReader(r, maxPreviewBytes+1))
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
 
 func makePreview(data []byte, totalLen int64) string {
 	if len(data) == 0 {
