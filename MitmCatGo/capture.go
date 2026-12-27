@@ -11,6 +11,7 @@ import (
 	"mime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -36,14 +37,34 @@ type Capture struct {
 	RespHeaders map[string][]string `json:"respHeaders"`
 	ReqPreview  string              `json:"reqPreview"`
 	RespPreview string              `json:"respPreview"`
-	Error       string              `json:"error,omitempty"`
+	// RespBodyBase64 holds the raw (decompressed) response bytes for
+	// media/binary responses, capped at maxRespBodyBytes, so the app can
+	// preview images/video/audio and save the file. Empty for text
+	// responses and for captures recorded before this field existed.
+	RespBodyBase64 string `json:"respBodyBase64,omitempty"`
+	// RespBodyTruncated is true when RespBodyBase64 is only a prefix of
+	// the full body (over the cap, or evicted to bound extension memory).
+	RespBodyTruncated bool   `json:"respBodyTruncated,omitempty"`
+	Error             string `json:"error,omitempty"`
 }
 
 type captureStore struct {
-	mu    sync.Mutex
-	items []Capture
-	next  int64
-	max   int
+	mu     sync.Mutex
+	items  []Capture
+	next   int64
+	max    int
+	paused atomic.Bool
+}
+
+// setPaused toggles capture recording. Traffic keeps flowing through the
+// proxy either way; while paused, completed requests are simply not
+// recorded, so no new captures (and no session entries) appear.
+func (s *captureStore) setPaused(paused bool) {
+	s.paused.Store(paused)
+}
+
+func (s *captureStore) isPaused() bool {
+	return s.paused.Load()
 }
 
 func newCaptureStore(max int) *captureStore {
@@ -51,6 +72,9 @@ func newCaptureStore(max int) *captureStore {
 }
 
 func (s *captureStore) add(c Capture) {
+	if s.paused.Load() {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.next++
@@ -65,11 +89,36 @@ func (s *captureStore) add(c Capture) {
 		c.RespHeaders = map[string][]string{}
 	}
 	s.items = append(s.items, c)
+	s.evictRespBodiesLocked()
 	if len(s.items) > s.max {
 		// Copy into a fresh slice so evicted captures are eligible for GC.
 		trimmed := make([]Capture, s.max)
 		copy(trimmed, s.items[len(s.items)-s.max:])
 		s.items = trimmed
+	}
+}
+
+// maxStoredRespBodyChars bounds the total Base64 response-body data kept
+// in the extension (~7.5 MiB of raw bytes). The Network Extension has a
+// tight Jetsam limit, so when the budget is exceeded the oldest stored
+// bodies are dropped first; the capture records themselves stay.
+const maxStoredRespBodyChars = 10 << 20
+
+func (s *captureStore) evictRespBodiesLocked() {
+	total := 0
+	for i := range s.items {
+		total += len(s.items[i].RespBodyBase64)
+	}
+	for i := range s.items {
+		if total <= maxStoredRespBodyChars {
+			return
+		}
+		if s.items[i].RespBodyBase64 == "" {
+			continue
+		}
+		total -= len(s.items[i].RespBodyBase64)
+		s.items[i].RespBodyBase64 = ""
+		s.items[i].RespBodyTruncated = true
 	}
 }
 
@@ -133,7 +182,7 @@ func makePreviewWithEncoding(data []byte, totalLen int64, contentEncoding, conte
 	parts := strings.Split(contentEncoding, ",")
 	decoded := data
 	for i := len(parts) - 1; i >= 0; i-- {
-		out, ok := decodePreview(decoded, strings.TrimSpace(parts[i]))
+		out, ok := decodePreview(decoded, strings.TrimSpace(parts[i]), maxPreviewBytes)
 		if !ok {
 			return makePreview(data, totalLen, contentType)
 		}
@@ -142,7 +191,7 @@ func makePreviewWithEncoding(data []byte, totalLen int64, contentEncoding, conte
 	return makePreview(decoded, int64(len(decoded)), contentType)
 }
 
-func decodePreview(data []byte, encoding string) ([]byte, bool) {
+func decodePreview(data []byte, encoding string, limit int) ([]byte, bool) {
 	var r io.Reader
 	switch encoding {
 	case "br":
@@ -171,7 +220,7 @@ func decodePreview(data []byte, encoding string) ([]byte, bool) {
 	}
 	// The captured buffer may be a truncated prefix of the compressed
 	// stream; keep whatever decoded successfully.
-	out, _ := io.ReadAll(io.LimitReader(r, maxPreviewBytes+1))
+	out, _ := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if len(out) == 0 {
 		return nil, false
 	}
@@ -368,4 +417,133 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// MARK: - Response body bytes for media preview / file saving
+
+// maxRespBodyBytes caps the raw response bytes kept per capture (4 MiB),
+// enough for image preview and short media clips without bloating the
+// history files or the extension's memory.
+const maxRespBodyBytes = 4 << 20
+
+// mimeTypeOf returns the lower-cased media type without parameters.
+func mimeTypeOf(contentType string) string {
+	if mt, _, err := mime.ParseMediaType(contentType); err == nil {
+		return strings.ToLower(mt)
+	}
+	mt := strings.ToLower(strings.TrimSpace(contentType))
+	if i := strings.Index(mt, ";"); i >= 0 {
+		mt = strings.TrimSpace(mt[:i])
+	}
+	return mt
+}
+
+// isTextMimeType reports whether the type is normally human-readable text,
+// in which case the text preview is enough and raw bytes are not stored.
+func isTextMimeType(mt string) bool {
+	if strings.HasPrefix(mt, "text/") {
+		return true
+	}
+	switch mt {
+	case "application/json", "application/xml", "application/javascript",
+		"application/ecmascript", "application/x-javascript",
+		"application/x-www-form-urlencoded", "image/svg+xml",
+		"application/xhtml+xml", "application/rss+xml", "application/atom+xml":
+		return true
+	}
+	return strings.HasSuffix(mt, "+json") || strings.HasSuffix(mt, "+xml")
+}
+
+// shouldBufferRespBody decides, before the body is read, whether to tee it
+// into the media buffer. Known media/binary types always buffer; unknown
+// types buffer too (the final decision is made from the bytes); declared
+// text types only buffer when the whole body is small, so a mislabeled
+// image can still be recognized by its magic bytes.
+func shouldBufferRespBody(contentType string, contentLength int64) bool {
+	mt := mimeTypeOf(contentType)
+	if mt == "" || !isTextMimeType(mt) {
+		return true
+	}
+	return contentLength > 0 && contentLength <= maxRespBodyBytes
+}
+
+// hasMediaMagic reports whether the bytes start with a known image, media
+// or archive signature, regardless of the declared Content-Type.
+func hasMediaMagic(data []byte) bool {
+	signatures := [][]byte{
+		{0x89, 'P', 'N', 'G'},    // PNG
+		{0xFF, 0xD8, 0xFF},       // JPEG
+		{'G', 'I', 'F', '8'},     // GIF
+		{'R', 'I', 'F', 'F'},     // WebP / WAV / AVI container
+		{'B', 'M'},               // BMP
+		{'I', 'I', 0x2A, 0x00},   // TIFF LE
+		{'M', 'M', 0x00, 0x2A},   // TIFF BE
+		{0x00, 0x00, 0x01, 0x00}, // ICO
+		{'%', 'P', 'D', 'F'},     // PDF
+		{'P', 'K', 0x03, 0x04},   // ZIP
+		{'I', 'D', '3'},          // MP3 with ID3
+		{0xFF, 0xFB},             // MP3 frame
+		{'O', 'g', 'g', 'S'},     // Ogg
+		{'f', 'L', 'a', 'C'},     // FLAC
+		{0x1A, 0x45, 0xDF, 0xA3}, // WebM / Matroska
+	}
+	for _, sig := range signatures {
+		if bytes.HasPrefix(data, sig) {
+			return true
+		}
+	}
+	// ISO-BMFF (MP4/MOV/M4A/...): "ftyp" box at offset 4.
+	if len(data) >= 8 && string(data[4:8]) == "ftyp" {
+		return true
+	}
+	return false
+}
+
+// buildRespBodyBase64 turns the buffered response bytes into the stored
+// Base64 payload. Content-Encoding is undone so the app gets the actual
+// image/media bytes. Returns ("", false) when the body is plain text and
+// the text preview already covers it.
+func buildRespBodyBase64(buf []byte, totalLen int64, contentEncoding, contentType string) (string, bool) {
+	if len(buf) == 0 {
+		return "", false
+	}
+	data := buf
+	truncated := totalLen > int64(len(buf))
+	encoding := strings.TrimSpace(strings.ToLower(contentEncoding))
+	if encoding != "" && encoding != "identity" {
+		parts := strings.Split(encoding, ",")
+		decoded := buf
+		ok := true
+		for i := len(parts) - 1; i >= 0; i-- {
+			out, good := decodePreview(decoded, strings.TrimSpace(parts[i]), maxRespBodyBytes)
+			if !good {
+				ok = false
+				break
+			}
+			decoded = out
+		}
+		if ok && len(decoded) > 0 {
+			data = decoded
+			truncated = truncated || len(decoded) > maxRespBodyBytes
+			if truncated {
+				data = decoded[:maxRespBodyBytes]
+			}
+		}
+		// On decompression failure keep the raw bytes: saving the file
+		// still yields exactly what the server sent.
+	}
+
+	mt := mimeTypeOf(contentType)
+	switch {
+	case hasMediaMagic(data):
+		// Known binary signature wins over any declared type.
+	case mt == "":
+		// Undeclared type: store only when the bytes look binary.
+		if bytes.IndexByte(data, 0) < 0 {
+			return "", false
+		}
+	case isTextMimeType(mt):
+		return "", false
+	}
+	return base64.StdEncoding.EncodeToString(data), truncated
 }

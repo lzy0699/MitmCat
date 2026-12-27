@@ -12,8 +12,8 @@ import (
 )
 
 var (
-	cAPIMu    sync.Mutex
-	memOnce   sync.Once
+	cAPIMu  sync.Mutex
+	memOnce sync.Once
 )
 
 func configureExtensionMemory() {
@@ -73,6 +73,11 @@ func mitmcat_captures_since_json(afterID C.longlong) *C.char {
 //export mitmcat_clear_captures
 func mitmcat_clear_captures() {
 	captures.clear()
+}
+
+//export mitmcat_set_paused
+func mitmcat_set_paused(paused C.int) {
+	captures.setPaused(paused != 0)
 }
 
 //export mitmcat_log_tail

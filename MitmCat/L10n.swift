@@ -106,6 +106,16 @@ enum L10n {
         case detailResponseHeaders, detailResponseBody
         case groupItemsCount, exportFailed
         case diagnostics, tunnelEvents, noProxyLogEntries
+        case export, exportJSON, exportCSV, exportZIP, chooseExportFormat
+        case pauseCapture, resumeCapture, paused
+        case clearCurrent, clearCurrentTitle, clearCurrentMessage, clearCurrentAction
+        case deleteFiltered, deleteFilteredTitle, deleteFilteredMessage, deleteFilteredAction
+        case editAndReplay, sendRequest, sending, replayResponse, replayFailed
+        case urlLabel, headersEditHint, bodyEditHint, customMethod
+        case saveFile, mediaPreview, playVideo, playAudio
+        case truncatedBodyNote, bodyBytesUnavailable, partialBodyNote
+        case base64Decoded, showOriginal, showDecoded
+        case projectHome, openProjectHome
     }
 
     // (English, Simplified Chinese)
@@ -190,10 +200,10 @@ enum L10n {
         .clearSessionsAction: ("Clear %d Sessions", "清除 %d 条记录"),
         .clearFavoritesTitle: ("Clear all favorite requests?", "清除所有收藏的请求？"),
         .clearFavoritesAction: ("Clear %d Favorites", "清除 %d 条收藏"),
-        .swipeSessionHint: ("Swipe left on a session to rename, export HAR, or delete it.",
-                            "左滑记录可重命名、导出 HAR 或删除。"),
-        .swipeGroupHint: ("Swipe left on a group to rename, export HAR, or delete it.",
-                          "左滑分组可重命名、导出 HAR 或删除。"),
+        .swipeSessionHint: ("Swipe left on a session to rename, export (HAR/JSON/CSV/ZIP), or delete it.",
+                            "左滑记录可重命名、导出（HAR/JSON/CSV/ZIP）或删除。"),
+        .swipeGroupHint: ("Swipe left on a group to rename, export (HAR/JSON/CSV/ZIP), or delete it.",
+                          "左滑分组可重命名、导出（HAR/JSON/CSV/ZIP）或删除。"),
         .noSessionsYet: ("No Sessions Yet", "暂无抓包记录"),
         .noSessionsMessage: ("Each capture session is automatically saved with its exact date and time.",
                              "每次抓包都会按日期时间自动保存为一条记录。"),
@@ -275,5 +285,47 @@ enum L10n {
         .diagnostics: ("Diagnostics", "诊断信息"),
         .tunnelEvents: ("Tunnel Events", "隧道事件"),
         .noProxyLogEntries: ("(No proxy log entries yet)", "（暂无代理日志）"),
+        .export: ("Export", "导出"),
+        .exportJSON: ("Export JSON", "导出 JSON"),
+        .exportCSV: ("Export CSV", "导出 CSV"),
+        .exportZIP: ("Export ZIP", "导出 ZIP"),
+        .chooseExportFormat: ("Choose an export format", "选择导出格式"),
+        .pauseCapture: ("Pause", "暂停"),
+        .resumeCapture: ("Resume", "继续"),
+        .paused: ("Paused", "已暂停"),
+        .clearCurrent: ("Clear", "清除"),
+        .clearCurrentTitle: ("Clear current captures?", "清除当前抓包记录？"),
+        .clearCurrentMessage: ("The %d records on this page will be removed. History and favorites are not affected.",
+                               "当前页面的 %d 条记录将被移除，历史记录与收藏夹不受影响。"),
+        .clearCurrentAction: ("Clear %d Records", "清除 %d 条记录"),
+        .deleteFiltered: ("Delete Filtered", "删除筛选结果"),
+        .deleteFilteredTitle: ("Delete filtered results?", "删除筛选结果？"),
+        .deleteFilteredMessage: ("The %d records matching the current filter will be deleted from this page.",
+                                 "当前筛选命中的 %d 条记录将从本页面删除。"),
+        .deleteFilteredAction: ("Delete %d Records", "删除 %d 条记录"),
+        .editAndReplay: ("Edit & Replay", "编辑并重放"),
+        .sendRequest: ("Send", "发送"),
+        .sending: ("Sending…", "发送中…"),
+        .replayResponse: ("Response", "响应结果"),
+        .replayFailed: ("Request failed", "请求失败"),
+        .urlLabel: ("URL", "URL"),
+        .headersEditHint: ("One header per line: Key: Value", "每行一个请求头：Key: Value"),
+        .bodyEditHint: ("Request body (optional)", "请求体（可选）"),
+        .customMethod: ("Custom method", "自定义方法"),
+        .saveFile: ("Save File", "保存文件"),
+        .mediaPreview: ("MEDIA PREVIEW", "媒体预览"),
+        .playVideo: ("Play Video", "播放视频"),
+        .playAudio: ("Play Audio", "播放音频"),
+        .truncatedBodyNote: ("Only the first 4 MB is kept; the saved file is truncated.",
+                             "仅保留前 4 MB，保存的文件不完整。"),
+        .bodyBytesUnavailable: ("Raw bytes were not stored for this record.",
+                                "这条记录未保存原始字节。"),
+        .partialBodyNote: ("Only the captured preview bytes are available.",
+                           "仅有抓包预览部分的字节可用。"),
+        .base64Decoded: ("Base64 decoded", "Base64 已解码"),
+        .showOriginal: ("Original", "原文"),
+        .showDecoded: ("Decoded", "解码"),
+        .projectHome: ("Project Home", "项目主页"),
+        .openProjectHome: ("github.com/lzy0699/MitmCat", "github.com/lzy0699/MitmCat"),
     ]
 }

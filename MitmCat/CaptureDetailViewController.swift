@@ -185,12 +185,33 @@ final class CaptureDetailViewController: UIViewController {
             )
         }
 
-        return UIMenu(children: [
+        let replayAction = UIAction(
+            title: L10n.t(.editAndReplay),
+            image: UIImage(systemName: "pencil.and.outline")
+        ) { [weak self] _ in
+            self?.openReplay()
+        }
+        var children: [UIMenuElement] = [
             UIMenu(options: .displayInline, children: [favAction]),
             UIMenu(options: .displayInline, children: copyActions),
             reportAction,
             exportAction,
-        ])
+            replayAction,
+        ]
+        if capture.hasStoredRespBody || Capture.base64Payload(from: capture.respPreview) != nil {
+            children.append(UIAction(
+                title: L10n.t(.saveFile),
+                image: UIImage(systemName: "square.and.arrow.down")
+            ) { [weak self] _ in
+                guard let self else { return }
+                ResponseBodySaver.save(
+                    capture: self.capture,
+                    from: self,
+                    barButtonItem: self.moreBarItem
+                )
+            })
+        }
+        return UIMenu(children: children)
     }
 
     @objc private func toggleFavorite() {
@@ -202,6 +223,11 @@ final class CaptureDetailViewController: UIViewController {
             barButtonItem: favoriteBarItem
         )
         refreshFavoriteUI()
+    }
+
+    private func openReplay() {
+        let replay = ReplayViewController(capture: capture)
+        navigationController?.pushViewController(replay, animated: true)
     }
 
     @objc private func exportHAR(_ sender: UIBarButtonItem) {
@@ -451,6 +477,17 @@ final class CaptureDetailViewController: UIViewController {
                 from: self
             )
         })
+        actionsStack.addArrangedSubview(makeInsetDivider())
+        actionsStack.addArrangedSubview(makeActionRow(title: L10n.t(.editAndReplay)) { [weak self] in
+            self?.openReplay()
+        })
+        if capture.hasStoredRespBody || Capture.base64Payload(from: capture.respPreview) != nil {
+            actionsStack.addArrangedSubview(makeInsetDivider())
+            actionsStack.addArrangedSubview(makeActionRow(title: L10n.t(.saveFile)) { [weak self] in
+                guard let self else { return }
+                ResponseBodySaver.save(capture: self.capture, from: self)
+            })
+        }
         overviewContainer.addArrangedSubview(makeTitledCard(title: L10n.t(.actions), content: actionsStack))
     }
 
@@ -516,18 +553,39 @@ final class CaptureDetailViewController: UIViewController {
             title: L10n.t(.body),
             rawBody: capture.reqPreview,
             byteCount: capture.reqSize,
-            onCopy: { [weak self] text, label in self?.toast.copy(text, label: label) }
+            onCopy: { [weak self] text, label in self?.toast.copy(text, label: label) },
+            onTapImage: { [weak self] image in self?.presentFullScreenImage(image) }
         )
         requestContainer.addArrangedSubview(headersCard)
         requestContainer.addArrangedSubview(bodyCard)
     }
 
     private func buildResponseSection() {
+        if capture.hasStoredRespBody {
+            let mediaCard = MediaPreviewCardView(
+                capture: capture,
+                onTapImage: { [weak self] image in self?.presentFullScreenImage(image) },
+                onPlay: { [weak self] in
+                    guard let self, let data = self.capture.respBodyData else { return }
+                    MediaPlayerPresenter.play(
+                        data: data,
+                        fileName: self.capture.suggestedBodyFileName,
+                        from: self
+                    )
+                },
+                onSave: { [weak self] button in
+                    guard let self else { return }
+                    ResponseBodySaver.save(capture: self.capture, from: self, sourceView: button)
+                }
+            )
+            responseContainer.addArrangedSubview(mediaCard)
+        }
         let bodyCard = BodyPreviewCardView(
             title: L10n.t(.body),
             rawBody: capture.respPreview,
             byteCount: capture.respSize,
-            onCopy: { [weak self] text, label in self?.toast.copy(text, label: label) }
+            onCopy: { [weak self] text, label in self?.toast.copy(text, label: label) },
+            onTapImage: { [weak self] image in self?.presentFullScreenImage(image) }
         )
         let headersCard = HeadersCardView(
             title: L10n.t(.responseHeaders),
@@ -536,6 +594,10 @@ final class CaptureDetailViewController: UIViewController {
         )
         responseContainer.addArrangedSubview(bodyCard)
         responseContainer.addArrangedSubview(headersCard)
+    }
+
+    private func presentFullScreenImage(_ image: UIImage) {
+        present(FullScreenImageViewController(image: image), animated: true)
     }
 
     // MARK: - Card Helpers
@@ -785,27 +847,52 @@ private final class BodyPreviewCardView: UIView {
     private let rawBody: String
     private let prettyJSONText: String?
     private let onCopy: (String, String) -> Void
+    private let onTapImage: ((UIImage) -> Void)?
+    /// Set when the body is pure Base64 text / a data URI that decodes to
+    /// printable text or an image; shown decoded by default with a toggle
+    /// back to the original.
+    private let decodedBase64: Base64BodyDecoder.Decoded?
 
     private var prettyMode = true
     private var wrapLines = true
+    private var decodedMode: Bool
 
     private var prettyButton: UIButton?
     private var wrapButton: UIButton?
+    private var decodedButton: UIButton?
+    private var decodedNoteLabel: UILabel?
+    private var decodedImageView: UIImageView?
     private let wrappedTextView = UITextView()
     private let horizontalScroll = UIScrollView()
     private let unwrappedTextView = UITextView()
 
-    private var displayedText: String {
-        if prettyMode, let pretty = prettyJSONText {
-            return pretty
+    private var effectiveText: String {
+        if decodedMode, let text = decodedBase64?.text {
+            return text
         }
         return rawBody
     }
 
-    init(title: String, rawBody: String, byteCount: Int64, onCopy: @escaping (String, String) -> Void) {
+    private var displayedText: String {
+        if prettyMode, let pretty = prettyJSONText, decodedMode || decodedBase64 == nil {
+            return pretty
+        }
+        return effectiveText
+    }
+
+    init(
+        title: String,
+        rawBody: String,
+        byteCount: Int64,
+        onCopy: @escaping (String, String) -> Void,
+        onTapImage: ((UIImage) -> Void)? = nil
+    ) {
         self.rawBody = rawBody
-        self.prettyJSONText = Capture.prettyJSON(from: rawBody)
+        self.decodedBase64 = Base64BodyDecoder.decode(rawBody)
+        self.decodedMode = decodedBase64 != nil
+        self.prettyJSONText = Capture.prettyJSON(from: decodedBase64?.text ?? rawBody)
         self.onCopy = onCopy
+        self.onTapImage = onTapImage
         super.init(frame: .zero)
 
         backgroundColor = .secondarySystemGroupedBackground
@@ -836,6 +923,19 @@ private final class BodyPreviewCardView: UIView {
         headerBar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
 
         if !rawBody.isEmpty {
+            if decodedBase64 != nil {
+                let btn = UIButton(type: .system)
+                btn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+                btn.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    self.decodedMode.toggle()
+                    Haptics.selection()
+                    self.refreshCodeDisplay()
+                }, for: .touchUpInside)
+                decodedButton = btn
+                headerBar.addArrangedSubview(btn)
+            }
+
             if prettyJSONText != nil {
                 let btn = UIButton(type: .system)
                 btn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
@@ -910,6 +1010,34 @@ private final class BodyPreviewCardView: UIView {
                 contentStack.addArrangedSubview(binLabel)
             }
 
+            if decodedBase64 != nil {
+                let note = UILabel()
+                note.text = L10n.t(.base64Decoded)
+                note.font = .preferredFont(forTextStyle: .caption1)
+                note.textColor = .secondaryLabel
+                decodedNoteLabel = note
+                contentStack.addArrangedSubview(note)
+            }
+
+            if let decodedBase64, decodedBase64.text == nil,
+               let image = UIImage(data: decodedBase64.data) {
+                let imageView = UIImageView(image: image)
+                imageView.contentMode = .scaleAspectFit
+                imageView.backgroundColor = .tertiarySystemGroupedBackground
+                imageView.layer.cornerRadius = 8
+                imageView.layer.cornerCurve = .continuous
+                imageView.clipsToBounds = true
+                imageView.isUserInteractionEnabled = true
+                let aspect = image.size.height > 0 ? image.size.width / image.size.height : 1
+                let height = min(320, max(120, 320 / max(aspect, 0.2)))
+                imageView.heightAnchor.constraint(equalToConstant: height).isActive = true
+                imageView.addGestureRecognizer(
+                    UITapGestureRecognizer(target: self, action: #selector(decodedImageTapped))
+                )
+                decodedImageView = imageView
+                contentStack.addArrangedSubview(imageView)
+            }
+
             configureCodeTextView(wrappedTextView)
             wrappedTextView.backgroundColor = .tertiarySystemGroupedBackground
             wrappedTextView.layer.cornerRadius = 8
@@ -967,6 +1095,12 @@ private final class BodyPreviewCardView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    @objc private func decodedImageTapped() {
+        if let image = decodedImageView?.image {
+            onTapImage?(image)
+        }
+    }
+
     @objc private func copyBase64Payload() {
         guard let payload = Capture.base64Payload(from: rawBody) else { return }
         onCopy(payload, L10n.t(.copiedBase64))
@@ -983,9 +1117,16 @@ private final class BodyPreviewCardView: UIView {
     private func refreshCodeDisplay() {
         prettyButton?.setTitle(prettyMode ? L10n.t(.pretty) : L10n.t(.raw), for: .normal)
         wrapButton?.setTitle(wrapLines ? L10n.t(.wrap) : L10n.t(.noWrap), for: .normal)
+        decodedButton?.setTitle(decodedMode ? L10n.t(.showOriginal) : L10n.t(.showDecoded), for: .normal)
+        decodedNoteLabel?.isHidden = !decodedMode
+
+        let showDecodedImage = decodedMode && decodedImageView != nil
+        decodedImageView?.isHidden = !showDecodedImage
+        wrapButton?.isHidden = showDecodedImage
+        prettyButton?.isHidden = showDecodedImage
 
         let attributed: NSAttributedString
-        if prettyMode, let pretty = prettyJSONText {
+        if prettyMode, let pretty = prettyJSONText, decodedMode || decodedBase64 == nil {
             attributed = JSONSyntaxHighlighter.highlight(pretty, fontSize: 12)
         } else {
             attributed = NSAttributedString(
@@ -999,7 +1140,7 @@ private final class BodyPreviewCardView: UIView {
 
         wrappedTextView.attributedText = attributed
         unwrappedTextView.attributedText = attributed
-        wrappedTextView.isHidden = !wrapLines
-        horizontalScroll.isHidden = wrapLines
+        wrappedTextView.isHidden = showDecodedImage || !wrapLines
+        horizontalScroll.isHidden = showDecodedImage || wrapLines
     }
 }

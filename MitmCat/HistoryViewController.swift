@@ -341,12 +341,12 @@ extension HistoryViewController: UITableViewDataSource, UITableViewDelegate {
             }
             delete.image = UIImage(systemName: "trash")
 
-            let export = UIContextualAction(style: .normal, title: L10n.t(.exportHAR)) { [weak self] _, _, completion in
+            let export = UIContextualAction(style: .normal, title: L10n.t(.export)) { [weak self] _, _, completion in
                 guard let self else {
                     completion(false)
                     return
                 }
-                HARExporter.export(
+                CaptureExporter.presentFormatPicker(
                     captures: session.captures,
                     suggestedName: session.displayName,
                     from: self,
@@ -389,12 +389,12 @@ extension HistoryViewController: UITableViewDataSource, UITableViewDelegate {
             }
             delete.image = UIImage(systemName: "trash")
 
-            let export = UIContextualAction(style: .normal, title: L10n.t(.exportHAR)) { [weak self] _, _, completion in
+            let export = UIContextualAction(style: .normal, title: L10n.t(.export)) { [weak self] _, _, completion in
                 guard let self else {
                     completion(false)
                     return
                 }
-                HARExporter.export(
+                CaptureExporter.presentFormatPicker(
                     captures: self.store.favorites(inGroup: group.id).map(\.capture),
                     suggestedName: group.displayName,
                     from: self,
@@ -478,7 +478,15 @@ final class SessionDetailViewController: UIViewController {
             action: #selector(confirmDeleteSession)
         )
         deleteItem.tintColor = .systemRed
-        navigationItem.rightBarButtonItem = deleteItem
+        deleteItem.accessibilityLabel = L10n.t(.deleteSession)
+        let exportItem = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.up.doc"),
+            style: .plain,
+            target: self,
+            action: #selector(exportSession)
+        )
+        exportItem.accessibilityLabel = L10n.t(.export)
+        navigationItem.rightBarButtonItems = [deleteItem, exportItem]
 
         searchController.searchResultsUpdater = self
         searchController.obscuresBackgroundDuringPresentation = false
@@ -530,9 +538,18 @@ final class SessionDetailViewController: UIViewController {
 
     private func refreshUI() {
         title = session?.name ?? session?.formattedCompactDateTime ?? L10n.t(.sessions)
-        navigationItem.rightBarButtonItem?.accessibilityLabel = L10n.t(.deleteSession)
         searchController.searchBar.placeholder = L10n.t(.filterSessionPlaceholder)
         tableView.reloadData()
+    }
+
+    @objc private func exportSession(_ sender: UIBarButtonItem) {
+        guard let session else { return }
+        CaptureExporter.presentFormatPicker(
+            captures: session.captures,
+            suggestedName: session.displayName,
+            from: self,
+            barButtonItem: sender
+        )
     }
 
     @objc private func confirmDeleteSession(_ sender: UIBarButtonItem) {
@@ -824,13 +841,13 @@ final class FavoriteGroupDetailViewController: UIViewController {
 
     private func refreshUI() {
         title = group?.displayName ?? L10n.t(.favorites)
-        navigationItem.rightBarButtonItem?.accessibilityLabel = L10n.t(.exportHAR)
+        navigationItem.rightBarButtonItem?.accessibilityLabel = L10n.t(.export)
         navigationItem.rightBarButtonItem?.isEnabled = !items.isEmpty
         tableView.reloadData()
     }
 
     @objc private func exportGroupHAR(_ sender: UIBarButtonItem) {
-        HARExporter.export(
+        CaptureExporter.presentFormatPicker(
             captures: items.map(\.capture),
             suggestedName: group?.displayName ?? "MitmCat-Favorites",
             from: self,

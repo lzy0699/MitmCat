@@ -47,14 +47,14 @@ enum HARExporter {
         viewController.present(activity, animated: true)
     }
 
-    static func singleCaptureName(_ capture: Capture) -> String {
+    nonisolated static func singleCaptureName(_ capture: Capture) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = capture.parsedDate.map { formatter.string(from: $0) } ?? formatter.string(from: Date())
         return "\(capture.host)_\(stamp)"
     }
 
-    static func sanitizedFileName(_ raw: String) -> String {
+    nonisolated static func sanitizedFileName(_ raw: String) -> String {
         let illegal = CharacterSet(charactersIn: "/\\:*?\"<>|")
             .union(.controlCharacters)
             .union(.newlines)
@@ -69,7 +69,7 @@ enum HARExporter {
 
     // MARK: - HAR construction
 
-    static func harData(for captures: [Capture]) -> Data? {
+    nonisolated static func harData(for captures: [Capture]) -> Data? {
         let entries = captures
             .sorted { ($0.parsedDate ?? .distantPast) < ($1.parsedDate ?? .distantPast) }
             .map(entry(for:))
@@ -85,7 +85,7 @@ enum HARExporter {
         )
     }
 
-    private static func entry(for capture: Capture) -> [String: Any] {
+    nonisolated private static func entry(for capture: Capture) -> [String: Any] {
         var entry: [String: Any] = [
             "startedDateTime": startedDateTime(for: capture),
             "time": max(0, capture.durationMs),
@@ -108,7 +108,7 @@ enum HARExporter {
         return entry
     }
 
-    private static func requestObject(for capture: Capture) -> [String: Any] {
+    nonisolated private static func requestObject(for capture: Capture) -> [String: Any] {
         var request: [String: Any] = [
             "method": capture.method,
             "url": capture.fullURL,
@@ -135,12 +135,16 @@ enum HARExporter {
         return request
     }
 
-    private static func responseObject(for capture: Capture) -> [String: Any] {
+    nonisolated private static func responseObject(for capture: Capture) -> [String: Any] {
         var content: [String: Any] = [
             "size": capture.respSize,
             "mimeType": capture.responseContentType ?? "",
         ]
-        if let payload = Capture.base64Payload(from: capture.respPreview) {
+        if let body = capture.respBodyBase64, !body.isEmpty {
+            // Full stored media/binary bytes beat the 4 KiB preview prefix.
+            content["text"] = body
+            content["encoding"] = "base64"
+        } else if let payload = Capture.base64Payload(from: capture.respPreview) {
             content["text"] = payload
             content["encoding"] = "base64"
         } else if !capture.respPreview.isEmpty {
@@ -165,11 +169,11 @@ enum HARExporter {
         ]
     }
 
-    private static func headerList(_ headers: [(key: String, value: String)]) -> [[String: String]] {
+    nonisolated private static func headerList(_ headers: [(key: String, value: String)]) -> [[String: String]] {
         headers.map { ["name": $0.key, "value": $0.value] }
     }
 
-    private static func queryString(from path: String) -> [[String: String]] {
+    nonisolated private static func queryString(from path: String) -> [[String: String]] {
         guard let questionMark = path.firstIndex(of: "?") else { return [] }
         let query = path[path.index(after: questionMark)...]
         guard !query.isEmpty else { return [] }
@@ -184,7 +188,7 @@ enum HARExporter {
         }
     }
 
-    private static func formParams(for capture: Capture) -> [[String: String]] {
+    nonisolated private static func formParams(for capture: Capture) -> [[String: String]] {
         guard let mime = capture.requestContentType?.lowercased(),
               mime.contains("application/x-www-form-urlencoded"),
               !Capture.isBinaryPreview(capture.reqPreview)
@@ -202,7 +206,7 @@ enum HARExporter {
             }
     }
 
-    private static func cookies(from headers: [String: [String]], headerName: String) -> [[String: String]] {
+    nonisolated private static func cookies(from headers: [String: [String]], headerName: String) -> [[String: String]] {
         var result: [[String: String]] = []
         for (key, values) in headers where key.lowercased() == headerName {
             for value in values {
@@ -226,14 +230,14 @@ enum HARExporter {
         return result
     }
 
-    private static func startedDateTime(for capture: Capture) -> String {
+    nonisolated private static func startedDateTime(for capture: Capture) -> String {
         if let date = capture.parsedDate {
             return isoFormatter.string(from: date)
         }
         return capture.time
     }
 
-    private static let isoFormatter: ISO8601DateFormatter = {
+    nonisolated private static let isoFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter

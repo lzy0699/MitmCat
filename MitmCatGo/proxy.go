@@ -840,6 +840,14 @@ func (p *proxy) handleControlRequest(w http.ResponseWriter, r *http.Request) {
 		captures.clear()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok")
+	case "/__mitmcat__/captures/pause":
+		captures.setPaused(true)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok")
+	case "/__mitmcat__/captures/resume":
+		captures.setPaused(false)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok")
 	case "/__mitmcat__/log":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, readLogTail(64*1024))
@@ -960,10 +968,18 @@ func (p *proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 
 	respPreview := &limitedBuffer{limit: maxPreviewBytes}
+	// Media/binary bodies are also tee'd into a larger buffer (capped at
+	// 4 MiB) so the app can preview and save them; text bodies skip it.
+	var respBodyBuf *limitedBuffer
+	previewWriter := io.Writer(respPreview)
+	if bodyAllowed && shouldBufferRespBody(resp.Header.Get("Content-Type"), resp.ContentLength) {
+		respBodyBuf = &limitedBuffer{limit: maxRespBodyBytes}
+		previewWriter = io.MultiWriter(respPreview, respBodyBuf)
+	}
 	var respBytes int64
 	var copyErr error
 	if bodyAllowed {
-		respBytes, copyErr = copyWithFlush(w, respPreview, resp.Body)
+		respBytes, copyErr = copyWithFlush(w, previewWriter, resp.Body)
 	}
 
 	c := Capture{
@@ -980,6 +996,11 @@ func (p *proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		RespHeaders: respHeaders,
 		ReqPreview:  makePreviewWithEncoding(reqPreview.buf, reqPreview.total, r.Header.Get("Content-Encoding"), r.Header.Get("Content-Type")),
 		RespPreview: makePreviewWithEncoding(respPreview.buf, respPreview.total, resp.Header.Get("Content-Encoding"), resp.Header.Get("Content-Type")),
+	}
+	if respBodyBuf != nil {
+		c.RespBodyBase64, c.RespBodyTruncated = buildRespBodyBase64(
+			respBodyBuf.buf, respBodyBuf.total,
+			resp.Header.Get("Content-Encoding"), resp.Header.Get("Content-Type"))
 	}
 	if copyErr != nil {
 		c.Error = copyErr.Error()

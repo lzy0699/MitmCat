@@ -279,6 +279,12 @@ final class TunnelManager: ObservableObject {
             case "__clear_captures__":
                 method = "POST"
                 pathAndQuery = "/__mitmcat__/captures/clear"
+            case "__pause_captures__":
+                method = "POST"
+                pathAndQuery = "/__mitmcat__/captures/pause"
+            case "__resume_captures__":
+                method = "POST"
+                pathAndQuery = "/__mitmcat__/captures/resume"
             case "__log__":
                 method = "GET"
                 pathAndQuery = "/__mitmcat__/log"

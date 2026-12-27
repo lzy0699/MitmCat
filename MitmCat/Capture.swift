@@ -16,6 +16,12 @@ struct Capture: Codable, Identifiable, Hashable {
     let reqPreview: String
     let respPreview: String
     let error: String?
+    /// Raw (decompressed) response bytes, Base64-encoded, for media/binary
+    /// responses up to 4 MiB. Nil for text responses and for records saved
+    /// before this field existed.
+    var respBodyBase64: String? = nil
+    /// True when respBodyBase64 is only a prefix of the full body.
+    var respBodyTruncated: Bool? = nil
 
     var displayTitle: String {
         "\(method) \(host)\(path)"
@@ -99,6 +105,115 @@ struct Capture: Codable, Identifiable, Hashable {
         if mime.hasPrefix("text/") { return "TEXT" }
         if mime.contains("octet-stream") { return "BIN" }
         return mime.split(separator: "/").last.map { String($0).uppercased() }
+    }
+
+    /// Lower-cased response media type without parameters.
+    var responseMimeType: String? {
+        guard let raw = responseContentType?.lowercased() else { return nil }
+        let mime = raw.split(separator: ";").first.map {
+            $0.trimmingCharacters(in: .whitespaces)
+        } ?? raw
+        return mime.isEmpty ? nil : mime
+    }
+
+    enum MediaKind {
+        case image, video, audio, other
+    }
+
+    var mediaKind: MediaKind {
+        let mime = responseMimeType ?? ""
+        if mime.hasPrefix("image/") { return .image }
+        if mime.hasPrefix("video/") { return .video }
+        if mime.hasPrefix("audio/") { return .audio }
+        // Fall back to magic bytes for mislabeled/undeclared types.
+        if let data = respBodyData, let sniffed = Self.sniffMediaKind(data) {
+            return sniffed
+        }
+        return .other
+    }
+
+    /// Stored raw response bytes, when the proxy kept them.
+    var respBodyData: Data? {
+        guard let respBodyBase64, !respBodyBase64.isEmpty else { return nil }
+        return Data(base64Encoded: respBodyBase64)
+    }
+
+    var hasStoredRespBody: Bool {
+        respBodyData != nil
+    }
+
+    /// File name used when saving the response body, inferred from the
+    /// URL path first and the media type second.
+    var suggestedBodyFileName: String {
+        let pathOnly = path.split(separator: "?").first.map(String.init) ?? path
+        let last = pathOnly.split(separator: "/").last.map(String.init) ?? ""
+        let decoded = last.removingPercentEncoding ?? last
+        if decoded.contains("."), !decoded.hasPrefix(".") {
+            return HARExporter.sanitizedFileName(decoded)
+        }
+        let base = decoded.isEmpty ? host : decoded
+        return HARExporter.sanitizedFileName(base) + "." + Self.fileExtension(forMimeType: responseMimeType)
+    }
+
+    static func sniffMediaKind(_ data: Data) -> MediaKind? {
+        let bytes = [UInt8](data.prefix(12))
+        func hasPrefix(_ sig: [UInt8]) -> Bool {
+            bytes.count >= sig.count && Array(bytes.prefix(sig.count)) == sig
+        }
+        if hasPrefix([0x89, 0x50, 0x4E, 0x47]) || hasPrefix([0xFF, 0xD8, 0xFF])
+            || hasPrefix([0x47, 0x49, 0x46, 0x38]) || hasPrefix([0x42, 0x4D]) {
+            return .image
+        }
+        if bytes.count >= 12, Array(bytes[0..<4]) == [0x52, 0x49, 0x46, 0x46] {
+            let form = String(decoding: bytes[8..<12], as: UTF8.self)
+            if form == "WEBP" { return .image }
+            if form == "WAVE" { return .audio }
+            if form == "AVI " { return .video }
+        }
+        if bytes.count >= 8, String(decoding: bytes[4..<8], as: UTF8.self) == "ftyp" {
+            return .video
+        }
+        if hasPrefix([0x49, 0x44, 0x33]) || hasPrefix([0xFF, 0xFB])
+            || hasPrefix([0x4F, 0x67, 0x67, 0x53]) || hasPrefix([0x66, 0x4C, 0x61, 0x43]) {
+            return .audio
+        }
+        if hasPrefix([0x1A, 0x45, 0xDF, 0xA3]) {
+            return .video
+        }
+        return nil
+    }
+
+    static func fileExtension(forMimeType mime: String?) -> String {
+        switch mime ?? "" {
+        case "image/png": return "png"
+        case "image/jpeg": return "jpg"
+        case "image/gif": return "gif"
+        case "image/webp": return "webp"
+        case "image/bmp": return "bmp"
+        case "image/tiff": return "tiff"
+        case "image/x-icon", "image/vnd.microsoft.icon": return "ico"
+        case "image/heic": return "heic"
+        case "video/mp4": return "mp4"
+        case "video/quicktime": return "mov"
+        case "video/webm": return "webm"
+        case "video/x-msvideo": return "avi"
+        case "audio/mpeg": return "mp3"
+        case "audio/mp4", "audio/x-m4a": return "m4a"
+        case "audio/wav", "audio/x-wav": return "wav"
+        case "audio/ogg": return "ogg"
+        case "audio/flac": return "flac"
+        case "application/pdf": return "pdf"
+        case "application/zip": return "zip"
+        case "application/json": return "json"
+        case "text/html": return "html"
+        case "text/plain": return "txt"
+        default:
+            if let subtype = (mime ?? "").split(separator: "/").last,
+               subtype.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) {
+                return String(subtype)
+            }
+            return "bin"
+        }
     }
 
     var isJSONResponse: Bool {

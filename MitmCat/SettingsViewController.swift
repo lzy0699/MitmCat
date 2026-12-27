@@ -56,7 +56,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? AppLanguage.allCases.count : 1
+        section == 0 ? AppLanguage.allCases.count : 2
     }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -75,11 +75,22 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
             config.text = language.displayName
             cell.accessoryType = language == LanguageManager.shared.preference ? .checkmark : .none
             cell.selectionStyle = .default
-        } else {
+        } else if indexPath.row == 0 {
+            // Version info uses the unified link style and opens the
+            // project repository.
             config.text = L10n.t(.version)
             config.secondaryText = versionText
-            cell.accessoryType = .none
-            cell.selectionStyle = .none
+            config.textProperties.color = .systemBlue
+            config.secondaryTextProperties.color = .systemBlue
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
+        } else {
+            config.text = L10n.t(.projectHome)
+            config.secondaryText = L10n.t(.openProjectHome)
+            config.textProperties.color = .systemBlue
+            config.secondaryTextProperties.color = .systemBlue
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
         }
         cell.contentConfiguration = config
         return cell
@@ -87,6 +98,12 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if indexPath.section == 1 {
+            if let url = URL(string: "https://github.com/lzy0699/MitmCat") {
+                UIApplication.shared.open(url)
+            }
+            return
+        }
         guard indexPath.section == 0 else { return }
         Haptics.selection()
         LanguageManager.shared.setPreference(AppLanguage.allCases[indexPath.row])

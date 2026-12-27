@@ -102,6 +102,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case "__clear_captures__":
             mitmcat_clear_captures()
             completionHandler?(Data("ok".utf8))
+        case "__pause_captures__":
+            mitmcat_set_paused(1)
+            completionHandler?(Data("ok".utf8))
+        case "__resume_captures__":
+            mitmcat_set_paused(0)
+            completionHandler?(Data("ok".utf8))
         case "__log__":
             completionHandler?(takeCString(mitmcat_log_tail()))
         case "__clear_log__":

@@ -30,7 +30,7 @@ targets:
         INFOPLIST_FILE: MitmCat/Info.plist
         CODE_SIGN_ENTITLEMENTS: Entitlements/MitmCat.entitlements
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "1.1.4"
+        MARKETING_VERSION: "1.2.0"
         CURRENT_PROJECT_VERSION: "1"
 
   PacketTunnel:
@@ -47,7 +47,7 @@ targets:
         INFOPLIST_FILE: PacketTunnel/Info.plist
         CODE_SIGN_ENTITLEMENTS: Entitlements/PacketTunnel.entitlements
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "1.1.4"
+        MARKETING_VERSION: "1.2.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_OBJC_BRIDGING_HEADER: PacketTunnel/PacketTunnel-Bridging-Header.h
         LIBRARY_SEARCH_PATHS:
@@ -63,7 +63,42 @@ targets:
           set -euo pipefail
           GO_DIR="${SRCROOT}/MitmCatGo"
           OUT="${BUILT_PRODUCTS_DIR}/libmitmcat_go.a"
-          ARCH="arm64"
+
+          # Locate the Go toolchain. Xcode GUI builds run with a minimal
+          # PATH, so check the usual install locations (Homebrew, the
+          # official installer, MacPorts, setup-go on CI) before giving up
+          # with a clear message instead of a bare PhaseScriptExecution
+          # failure.
+          GO_BIN="$(command -v go || true)"
+          if [ -z "${GO_BIN}" ]; then
+            for candidate in               /opt/homebrew/bin/go               /usr/local/go/bin/go               /usr/local/bin/go               /opt/local/bin/go               "${HOME}/go/bin/go"               "${HOME}/.local/go/bin/go"               ${RUNNER_TOOL_CACHE:-/nonexistent}/go/*/x64/bin/go               ${RUNNER_TOOL_CACHE:-/nonexistent}/go/*/arm64/bin/go; do
+              if [ -x "${candidate}" ]; then
+                GO_BIN="${candidate}"
+                break
+              fi
+            done
+          fi
+          if [ -z "${GO_BIN}" ] || [ ! -x "${GO_BIN}" ]; then
+            echo "error: Go toolchain not found. Install Go 1.22+ (https://go.dev/dl/) or add it to PATH; searched PATH, /opt/homebrew/bin, /usr/local/go/bin, /usr/local/bin, /opt/local/bin, ~/go/bin." >&2
+            exit 1
+          fi
+          echo "Using Go: ${GO_BIN} ($("${GO_BIN}" version))"
+
+          # Match the architecture Xcode is building for; the simulator
+          # may be arm64 (Apple Silicon) or x86_64 (Intel).
+          ARCH="${CURRENT_ARCH:-arm64}"
+          if [ "${ARCH}" = "undefined_arch" ]; then
+            ARCH="arm64"
+          fi
+          case "${ARCH}" in
+            arm64) GOARCH="arm64" ;;
+            x86_64) GOARCH="amd64" ;;
+            *)
+              echo "error: unsupported architecture ${ARCH} for the Go proxy build." >&2
+              exit 1
+              ;;
+          esac
+
           if [ "${PLATFORM_NAME}" = "iphonesimulator" ]; then
             SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
             CC="$(xcrun --sdk iphonesimulator -f clang)"
@@ -74,11 +109,14 @@ targets:
             MIN="-miphoneos-version-min=15.0"
           fi
           export GOOS=ios
-          export GOARCH=arm64
+          export GOARCH
           export CGO_ENABLED=1
           export CC
           export CGO_CFLAGS="-arch ${ARCH} ${MIN} -isysroot ${SDK}"
           export CGO_LDFLAGS="-arch ${ARCH} ${MIN} -isysroot ${SDK}"
-          mkdir -p "${BUILT_PRODUCTS_DIR}"
+          # Keep the build cache inside DerivedData so sandboxed script
+          # phases do not fail writing to the home directory.
+          export GOCACHE="${GOCACHE:-${TARGET_TEMP_DIR:-${BUILT_PRODUCTS_DIR}}/go-build-cache}"
+          mkdir -p "${BUILT_PRODUCTS_DIR}" "${GOCACHE}"
           cd "${GO_DIR}"
-          go build -trimpath -buildmode=c-archive -o "${OUT}" .
+          "${GO_BIN}" build -trimpath -buildmode=c-archive -o "${OUT}" .

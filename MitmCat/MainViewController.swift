@@ -23,6 +23,9 @@ final class MainViewController: UIViewController {
     private let trafficRow = UIStackView()
     private let trafficLabel = UILabel()
     private let trafficCountLabel = UILabel()
+    private let pauseButton = UIButton(type: .system)
+    private let clearButton = UIButton(type: .system)
+    private let deleteFilteredButton = UIButton(type: .system)
 
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let searchController = UISearchController(searchResultsController: nil)
@@ -269,8 +272,22 @@ final class MainViewController: UIViewController {
         trafficRow.alignment = .center
         trafficRow.spacing = 8
         trafficRow.addArrangedSubview(trafficLabel)
-        trafficRow.addArrangedSubview(UIView())
         trafficRow.addArrangedSubview(trafficCountLabel)
+        trafficRow.addArrangedSubview(UIView())
+
+        for (button, action) in [
+            (pauseButton, #selector(pauseButtonTapped)),
+            (deleteFilteredButton, #selector(deleteFilteredTapped)),
+            (clearButton, #selector(clearButtonTapped)),
+        ] {
+            button.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            button.addTarget(self, action: action, for: .touchUpInside)
+            trafficRow.addArrangedSubview(button)
+        }
+        deleteFilteredButton.tintColor = .systemRed
+        clearButton.tintColor = .systemRed
         trafficRow.isLayoutMarginsRelativeArrangement = true
         trafficRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
         headerStack.addArrangedSubview(trafficRow)
@@ -310,6 +327,32 @@ final class MainViewController: UIViewController {
 
         let showTraffic = !store.captures.isEmpty || store.isEffectivelyConnected
         trafficRow.isHidden = !showTraffic
+
+        pauseButton.isHidden = !store.isEffectivelyConnected
+        pauseButton.setTitle(
+            store.isPaused ? L10n.t(.resumeCapture) : L10n.t(.pauseCapture),
+            for: .normal
+        )
+        pauseButton.setImage(
+            UIImage(systemName: store.isPaused ? "play.circle.fill" : "pause.circle"),
+            for: .normal
+        )
+        pauseButton.tintColor = store.isPaused ? .systemOrange : nil
+        pauseButton.accessibilityLabel = store.isPaused ? L10n.t(.resumeCapture) : L10n.t(.pauseCapture)
+
+        clearButton.isHidden = store.captures.isEmpty
+        clearButton.setTitle(L10n.t(.clearCurrent), for: .normal)
+        clearButton.setImage(UIImage(systemName: "trash"), for: .normal)
+
+        let showDeleteFiltered = store.isFiltered && !store.filteredCaptures.isEmpty
+        deleteFilteredButton.isHidden = !showDeleteFiltered
+        if showDeleteFiltered {
+            deleteFilteredButton.setTitle(
+                "\(L10n.t(.deleteFiltered)) (\(store.filteredCaptures.count))",
+                for: .normal
+            )
+            deleteFilteredButton.setImage(UIImage(systemName: "trash.slash"), for: .normal)
+        }
         if store.isFiltered {
             trafficCountLabel.text = L10n.f(.ofCount, store.filteredCaptures.count, store.captures.count)
         } else if !store.captures.isEmpty {
@@ -347,6 +390,48 @@ final class MainViewController: UIViewController {
         store.setVPNEnabled(captureSwitch.isOn)
     }
 
+    @objc private func pauseButtonTapped() {
+        store.setPaused(!store.isPaused)
+    }
+
+    @objc private func clearButtonTapped() {
+        let count = store.captures.count
+        guard count > 0 else { return }
+        let alert = UIAlertController(
+            title: L10n.t(.clearCurrentTitle),
+            message: L10n.f(.clearCurrentMessage, count),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.t(.cancel), style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: L10n.f(.clearCurrentAction, count),
+            style: .destructive
+        ) { [weak self] _ in
+            Task { @MainActor in
+                await self?.store.clearCurrentCaptures()
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    @objc private func deleteFilteredTapped() {
+        let targets = store.filteredCaptures
+        guard store.isFiltered, !targets.isEmpty else { return }
+        let alert = UIAlertController(
+            title: L10n.t(.deleteFilteredTitle),
+            message: L10n.f(.deleteFilteredMessage, targets.count),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.t(.cancel), style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: L10n.f(.deleteFilteredAction, targets.count),
+            style: .destructive
+        ) { [weak self] _ in
+            self?.store.deleteCaptures(fingerprints: Set(targets.map(\.fingerprint)))
+        })
+        present(alert, animated: true)
+    }
+
     @objc private func openSettings() {
         let settingsVC = SettingsViewController()
         let nav = UINavigationController(rootViewController: settingsVC)
@@ -373,7 +458,9 @@ final class MainViewController: UIViewController {
 
     private var proxySubtitle: String {
         if store.isEffectivelyConnected {
-            return "127.0.0.1:11451"
+            return store.isPaused
+                ? "\(L10n.t(.paused)) · 127.0.0.1:11451"
+                : "127.0.0.1:11451"
         }
         switch store.tunnel.status {
         case .connecting, .reasserting:

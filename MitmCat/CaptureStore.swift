@@ -51,6 +51,9 @@ final class CaptureStore: ObservableObject {
 
     @Published var searchText: String = ""
     @Published var selectedFilter: CaptureFilter = .all
+    /// True while capture recording is paused in the proxy: traffic still
+    /// flows, but no new records are added.
+    @Published private(set) var isPaused: Bool = false
     @Published private(set) var isStartingVPN: Bool = false
     @Published private(set) var proxyLog: String = ""
     @Published private(set) var isLoadingLog: Bool = false
@@ -60,6 +63,10 @@ final class CaptureStore: ObservableObject {
     private var shouldStartFreshSession: Bool = false
     private var isRefreshingCaptures: Bool = false
     private var favoriteIDs: Set<String> = []
+    /// Highest capture ID already imported. Kept separately from the list
+    /// so clearing/deleting records on the main page does not re-import
+    /// them from the proxy on the next refresh.
+    private var lastSeenCaptureID: Int64 = 0
 
     init() {
         sessions = HistoryPersistence.loadSessions()
@@ -148,11 +155,15 @@ final class CaptureStore: ObservableObject {
             if shouldStartFreshSession {
                 shouldStartFreshSession = false
                 _ = await tunnel.sendMessage("__clear_captures__")
+                _ = await tunnel.sendMessage("__resume_captures__")
+                isPaused = false
+                lastSeenCaptureID = 0
                 captures = []
                 beginSession(startedAt: Date(), initialCaptures: [])
             }
             await refreshCaptures()
         case .disconnected, .invalid:
+            isPaused = false
             finalizeActiveSession()
         default:
             break
@@ -166,11 +177,12 @@ final class CaptureStore: ObservableObject {
         isRefreshingCaptures = true
         defer { isRefreshingCaptures = false }
 
-        let lastID = captures.first?.id ?? 0
+        let lastID = max(captures.first?.id ?? 0, lastSeenCaptureID)
         guard let data = await tunnel.sendMessage("__captures_since__:\(lastID)") else { return }
         guard let decoded = try? JSONDecoder().decode([Capture].self, from: data), !decoded.isEmpty else {
             return
         }
+        lastSeenCaptureID = max(lastSeenCaptureID, decoded.map(\.id).max() ?? 0)
         let existingIDs = Set(captures.map(\.id))
         let fresh = decoded.filter { !existingIDs.contains($0.id) }
         guard !fresh.isEmpty else { return }
@@ -263,6 +275,50 @@ final class CaptureStore: ObservableObject {
               let idx = sessions.firstIndex(where: { $0.id == id })
         else { return }
         sessions[idx].name = trimmed
+        HistoryPersistence.saveSessions(sessions)
+    }
+
+    // MARK: - Pause / Clear / Batch Delete
+
+    /// Pauses or resumes recording in the Go proxy. The current session
+    /// stays open across a pause; records simply stop arriving until
+    /// resumed, then continue into the same session.
+    func setPaused(_ paused: Bool) {
+        guard tunnel.status == .connected, paused != isPaused else { return }
+        Haptics.impact(.light)
+        isPaused = paused
+        Task { @MainActor in
+            let reply = await tunnel.sendMessage(paused ? "__pause_captures__" : "__resume_captures__")
+            if reply == nil {
+                isPaused = !paused
+            }
+        }
+    }
+
+    /// Clears the records shown on the main page (and the active session's
+    /// copy of them). Saved history sessions and favorites are untouched.
+    func clearCurrentCaptures() async {
+        Haptics.impact(.light)
+        captures = []
+        persistCurrentCapturesToActiveSession()
+        if tunnel.status == .connected {
+            _ = await tunnel.sendMessage("__clear_captures__")
+        }
+    }
+
+    /// Deletes the given records (by fingerprint) from the main page list.
+    func deleteCaptures(fingerprints: Set<String>) {
+        guard !fingerprints.isEmpty else { return }
+        Haptics.impact(.light)
+        captures.removeAll { fingerprints.contains($0.fingerprint) }
+        persistCurrentCapturesToActiveSession()
+    }
+
+    private func persistCurrentCapturesToActiveSession() {
+        guard let activeID = activeSessionID,
+              let idx = sessions.firstIndex(where: { $0.id == activeID })
+        else { return }
+        sessions[idx].captures = captures
         HistoryPersistence.saveSessions(sessions)
     }
 
